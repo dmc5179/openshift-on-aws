@@ -1,0 +1,5 @@
+*.swp
+*.mine
+secrets/
+tests/results/
+playbooks/ansible.log
