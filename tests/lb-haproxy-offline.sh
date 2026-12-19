@@ -37,9 +37,35 @@ for parameter in "${required[@]}"; do
     yq -e ".Parameters.$parameter | has(\"Default\") | not" "$template"
 done
 
-check_cmd "22623 has exactly one rule and its source is VpcCidr" \
-  yq -e '([.. | select(tag == "!!map") | select(.FromPort == 22623)] | length == 1) and
-    ([.. | select(tag == "!!map") | select(.FromPort == 22623)][0].CidrIp == "VpcCidr")' "$template"
+for parameter in MasterSecurityGroupId WorkerSecurityGroupId; do
+  check_cmd "$parameter is optional" \
+    yq -e ".Parameters.$parameter.Default == \"\"" "$template"
+done
+
+check_cmd "22623 has no CIDR-sourced rule" \
+  yq -e '[.. | select(tag == "!!map") | select(.FromPort == 22623 and has("CidrIp"))] | length == 0' "$template"
+
+check_cmd "22623 is sourced from the existing master and worker security groups" \
+  yq -e '(.Resources.LbIngressMasterMachineConfig.Properties.SourceSecurityGroupId == "MasterSecurityGroupId") and
+    (.Resources.LbIngressWorkerMachineConfig.Properties.SourceSecurityGroupId == "WorkerSecurityGroupId") and
+    (.Resources.LbIngressMasterMachineConfig.Condition == "HasMasterSecurityGroup") and
+    (.Resources.LbIngressWorkerMachineConfig.Condition == "HasWorkerSecurityGroup")' "$template"
+
+for parameter in VpcCidr SshAllowedCidr InternalClientCidr; do
+  check_cmd "$parameter rejects 0.0.0.0/0" \
+    bash -c 'yq -r ".Rules.RejectWorldOpenCidrs.Assertions[]" "$1" | rg -q "0\\.0\\.0\\.0/0.*!Ref $2"' \
+    bash "$template" "$parameter"
+done
+
+check_cmd "EIP mode requires external publish" \
+  bash -c 'yq -r ".Rules.ExternalAddressNeedsExternalPublish" "$1" |
+    rg -q "RuleCondition:.*eip.*ExternalAddressMode" &&
+    yq -r ".Rules.ExternalAddressNeedsExternalPublish" "$1" |
+    rg -q "Assert:.*external.*Publish"' bash "$template"
+
+check_cmd "LB metadata requires IMDSv2 with hop limit one" \
+  yq -e '(.Parameters.MetadataHttpTokens.Default == "required") and
+    (.Resources.LbLaunchTemplate.Properties.LaunchTemplateData.MetadataOptions.HttpPutResponseHopLimit == 1)' "$template"
 
 check_cmd "both EIPs are conditional on UseEips" \
   yq -e '([.Resources[] | select(.Type == "AWS::EC2::EIP")] | length == 2) and

@@ -339,6 +339,12 @@ check "lb parameter file exists" yes "$([ -f "$work/params/t1-lb.json" ] && echo
 check "02 parameter file omitted" no "$([ -f "$work/params/t1-infra.json" ] && echo yes || echo no)"
 check "03 waits for lb output" no "$([ -f "$work/params/t1-security.json" ] && echo yes || echo no)"
 check "lb private IP passed" 10.0.2.10 "$(param t1-lb Lb1PrivateIp)"
+check "HAProxy SSH CIDR defaults to vpc_cidr" 10.0.0.0/16 "$(param t1-lb SshAllowedCidr)"
+check "HAProxy IMDS requires tokens" required "$(param t1-lb MetadataHttpTokens)"
+
+run "none mode SSH CIDR override" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none_pending" "$none_vars,\"ssh_allowed_cidr\":\"192.0.2.0/24\"")"
+check "HAProxy SSH CIDR uses ssh_allowed_cidr" 192.0.2.0/24 "$(param t1-lb SshAllowedCidr)"
 
 run "none mode after lb stack exists" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
   "$stacks_none" "$none_vars")"
@@ -349,6 +355,11 @@ check "05 fixed master IP" 10.0.5.10 "$(param t1-masters Master1PrivateIp)"
 check "05 placement group" t1-nodes "$(param t1-masters PlacementGroupName)"
 check "06 fixed worker IP" 10.0.9.10 "$(param t1-worker-2 WorkerPrivateIp)"
 check "06 placement group" t1-nodes "$(param t1-worker-0 PlacementGroupName)"
+
+run "none mode with existing security groups" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,$sgvars,\"cf_byo_sgs\":$(sgpair vpc-1 "$full_master" "$full_worker")")"
+check "LB gets the existing master security group" sg-0aaa1111aaaa1111a "$(param t1-lb MasterSecurityGroupId)"
+check "LB gets the existing worker security group" sg-0bbb2222bbbb2222b "$(param t1-lb WorkerSecurityGroupId)"
 
 run "none mode Outpost and local gateway inputs" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
   "$stacks_none" "$none_vars,\"aws_outpost_arn\":\"arn:aws:outposts:us-east-1:123456789012:outpost/op-1\",
@@ -362,6 +373,19 @@ check "01 OnPremCidrs" 192.0.2.0/24 "$(param t1-vpc OnPremCidrs)"
 
 run "none mode missing lb_ami_id fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
   "$stacks_none" "$none_vars,\"lb_ami_id\":\"\"")" "Check the platform-none load balancer variables"
+run "none mode rejects world-open VPC CIDR" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"vpc_cidr\":\"0.0.0.0/0\"")" "Check the platform-none load balancer variables"
+run "none mode rejects world-open SSH CIDR" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"ssh_allowed_cidr\":\"0.0.0.0/0\"")" "Check the platform-none load balancer variables"
+run "none mode rejects world-open internal client CIDR" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"internal_client_cidr\":\"0.0.0.0/0\"")" "Check the platform-none load balancer variables"
+run "none mode rejects EIPs with internal publish" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"lb_external_address_mode\":\"eip\",\"ocp_cluster_publish\":\"Internal\"")" \
+  "Check the platform-none load balancer variables"
+run "none mode existing groups need both IDs" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"cf_existing_security_groups\":true,
+  \"cf_master_security_group_id\":\"sg-0aaa1111aaaa1111a\",\"cf_worker_security_group_id\":\"\"")" \
+  "Check the platform-none load balancer variables"
 run "none mode duplicate fixed IP fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
   "$stacks_none" "$none_vars,\"bootstrap_private_ip\":\"10.0.1.10\"")" "Validate platform-none fixed IPv4 addresses"
 run "none mode IP outside its subnet fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \

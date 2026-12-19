@@ -10,6 +10,10 @@ Templates for a user-provisioned OpenShift cluster in AWS secret and ISO regions
 `ocp_cluster_publish` (Ansible, `Internal`/`External`) and the stacks' `Publish` parameter
 (`internal`/`external`) must agree. They are linked like this:
 
+CloudFormation evaluates template Rules on both create and update. When changing the HAProxy stack
+to External, change `Publish`, `ExternalApiAllowedCidr`, and `ExternalIngressAllowedCidr` together in
+one stack update so the external-publish rule passes before resources are updated.
+
 | Setting | Where | Internal | External |
 |---|---|---|---|
 | `publish` in install-config.yaml | Ansible `generate_ignition` (`install-config.yaml.j2`) | `Internal` | `External` |
@@ -207,6 +211,10 @@ Availability Zone.
 | 01 | `LocalGatewayId` | empty | Routes each non-empty `OnPremCidrs` entry from the private route tables through this local gateway. Set it together with `LocalGatewayRouteTableId`. |
 | 01 | `LocalGatewayRouteTableId` | empty | Associates the VPC with this Outpost local gateway route table. Set it together with `LocalGatewayId`. |
 | 01 | `OnPremCidrs` | empty list | Up to three comma-delimited on-premises IPv4 CIDRs; empty entries are ignored. |
+| lb | `MasterSecurityGroupId`, `WorkerSecurityGroupId` | empty | When 03 is skipped for existing security groups, allows only nodes in those groups to reach HAProxy port 22623. |
+| lb | `SshAllowedCidr` | `10.0.0.0/16` | Allows SSH to the HAProxy hosts. Ansible passes `ssh_allowed_cidr`, whose default is `vpc_cidr`; `0.0.0.0/0` is rejected. |
+| lb | `InternalClientCidr` | empty | Adds an internal client network for 6443/80/443. `0.0.0.0/0` is rejected. |
+| lb | `ExternalAddressMode` | `none` | `eip` allocates one EIP per HAProxy host and requires `Publish=external`. |
 | 03 | `LoadBalancerSecurityGroupId` | empty | Allows HAProxy hosts in this security group to reach masters on 6443/22623 and workers on 80/443/1936. |
 | 04 | `BootstrapPrivateIp` | empty | Assigns a fixed private IPv4 address to the bootstrap node. |
 | 05 | `Master0PrivateIp`, `Master1PrivateIp`, `Master2PrivateIp` | empty | Assign fixed private IPv4 addresses to the three control plane nodes. |
@@ -243,7 +251,9 @@ When another team owns the security groups (for example, a central network team)
 Then:
 
 - no 03 stack: the preflight writes no `<id>-security.json`, and 04–06 get the two group IDs from those
-  variables. 04 still creates the bootstrap's own group;
+  variables. In platform-none mode the HAProxy stack also gets both IDs so port 22623 accepts only
+  master and worker security-group sources. 04 still creates the bootstrap's own group and attaches
+  the master group, which admits HAProxy return traffic on 6443/22623;
 - the preflight fails, read-only, when a group doesn't exist, or (with `cf_existing_vpc`) isn't in
   `vpc_id`;
 - it warns, without failing, when the master group has no ingress rule covering TCP 6443 or 22623, or the

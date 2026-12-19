@@ -19,7 +19,25 @@ Parameters:
     AllowedPattern: >-
       ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
     ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32.
-    Description: CIDR block of the VPC; allowed to reach all HAProxy listeners.
+    Description: CIDR block of the VPC; allowed to reach HAProxy listeners except the machine-config service.
+    Type: String
+
+  MasterSecurityGroupId:
+    AllowedPattern: ^$|^sg-[0-9a-f]+$
+    ConstraintDescription: Security group ID must be empty or sg-<id>.
+    Description: >-
+      Existing master security group allowed to reach the machine-config listener. Set this with
+      WorkerSecurityGroupId only when 03_cluster_security.yaml is skipped.
+    Default: ""
+    Type: String
+
+  WorkerSecurityGroupId:
+    AllowedPattern: ^$|^sg-[0-9a-f]+$
+    ConstraintDescription: Security group ID must be empty or sg-<id>.
+    Description: >-
+      Existing worker security group allowed to reach the machine-config listener. Set this with
+      MasterSecurityGroupId only when 03_cluster_security.yaml is skipped.
+    Default: ""
     Type: String
 
   Lb0Subnet:
@@ -65,7 +83,7 @@ Parameters:
     - "optional"
     - "required"
     Description: Instance metadata service token setting; "required" allows only IMDSv2.
-    Default: "optional"
+    Default: "required"
     Type: String
 
   SshAllowedCidr:
@@ -88,7 +106,9 @@ Parameters:
     AllowedValues:
     - "internal"
     - "external"
-    Description: Must match publish in install-config.yaml (lower case here).
+    Description: >-
+      Must match publish in install-config.yaml (lower case here). When changing to "external", set
+      ExternalApiAllowedCidr and ExternalIngressAllowedCidr in the same stack update.
     Default: "internal"
     Type: String
 
@@ -125,6 +145,21 @@ Parameters:
     Type: String
 
 Rules:
+  RejectWorldOpenCidrs:
+    Assertions:
+    - Assert: !Not [!Equals ['0.0.0.0/0', !Ref VpcCidr]]
+      AssertDescription: VpcCidr must not be 0.0.0.0/0; use the VPC's actual CIDR.
+    - Assert: !Not [!Equals ['0.0.0.0/0', !Ref SshAllowedCidr]]
+      AssertDescription: SshAllowedCidr must not be 0.0.0.0/0; use the Ansible helper or admin network.
+    - Assert: !Not [!Equals ['0.0.0.0/0', !Ref InternalClientCidr]]
+      AssertDescription: InternalClientCidr must not be 0.0.0.0/0; use the routed internal client network.
+
+  ExternalAddressNeedsExternalPublish:
+    RuleCondition: !Equals ['eip', !Ref ExternalAddressMode]
+    Assertions:
+    - Assert: !Equals ['external', !Ref Publish]
+      AssertDescription: ExternalAddressMode "eip" requires Publish "external".
+
   ExternalNeedsAllowedCidrs:
     RuleCondition: !Equals ['external', !Ref Publish]
     Assertions:
@@ -154,6 +189,8 @@ Metadata:
       Parameters:
       - VpcId
       - VpcCidr
+      - MasterSecurityGroupId
+      - WorkerSecurityGroupId
       - Lb0Subnet
       - Lb1Subnet
       - Lb0PrivateIp
@@ -167,6 +204,8 @@ Metadata:
 
 Conditions:
   HasInternalClient: !Not [!Equals ['', !Ref InternalClientCidr]]
+  HasMasterSecurityGroup: !Not [!Equals ['', !Ref MasterSecurityGroupId]]
+  HasWorkerSecurityGroup: !Not [!Equals ['', !Ref WorkerSecurityGroupId]]
   DoExternal: !Equals ['external', !Ref Publish]
   UseEips: !Equals ['eip', !Ref ExternalAddressMode]
   UsePlacementGroup: !Equals ['yes', !Ref CreatePlacementGroup]
@@ -179,7 +218,7 @@ Resources:
         MetadataOptions:
           HttpEndpoint: enabled
           HttpTokens: !Ref MetadataHttpTokens
-          HttpPutResponseHopLimit: 2
+          HttpPutResponseHopLimit: 1
 
   LbPlacementGroup:
     Condition: UsePlacementGroup
@@ -209,11 +248,6 @@ Resources:
         FromPort: 6443
         ToPort: 6443
         CidrIp: !Ref VpcCidr
-      - Description: Machine config service from the VPC
-        IpProtocol: tcp
-        FromPort: 22623
-        ToPort: 22623
-        CidrIp: !Ref VpcCidr
       - Description: HTTP ingress from the VPC
         IpProtocol: tcp
         FromPort: 80
@@ -230,6 +264,28 @@ Resources:
         Value: !Join ["-", [!Ref InfrastructureName, "lb", "sg"]]
       - Key: !Ref InfrastructureName
         Value: owned
+
+  LbIngressMasterMachineConfig:
+    Condition: HasMasterSecurityGroup
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref MasterSecurityGroupId
+      Description: Machine config service from existing control plane nodes
+      IpProtocol: tcp
+      FromPort: 22623
+      ToPort: 22623
+
+  LbIngressWorkerMachineConfig:
+    Condition: HasWorkerSecurityGroup
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref WorkerSecurityGroupId
+      Description: Machine config service from existing compute nodes
+      IpProtocol: tcp
+      FromPort: 22623
+      ToPort: 22623
 
   LbIngressInternalApi:
     Condition: HasInternalClient

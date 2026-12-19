@@ -100,10 +100,26 @@ check_yq "load balancer security group condition is false for its empty default"
   "!Not [!Equals ['', !Ref LoadBalancerSecurityGroupId]]" \
   '.Conditions.HasLoadBalancerSg' cloudformation/03_cluster_security.yaml
 for resource in MasterIngressLoadBalancerApi MasterIngressLoadBalancerMachineConfig \
+  LoadBalancerIngressMasterMachineConfig LoadBalancerIngressWorkerMachineConfig \
   WorkerIngressLoadBalancerHttp WorkerIngressLoadBalancerHttps WorkerIngressLoadBalancerMetrics; do
   check_yq "$resource has an explicit condition" "HasLoadBalancerSg" \
     ".Resources.$resource.Condition" cloudformation/03_cluster_security.yaml
 done
+check_yq "03 admits master machine-config requests to the HAProxy group" "MasterSecurityGroup.GroupId" \
+  '.Resources.LoadBalancerIngressMasterMachineConfig.Properties.SourceSecurityGroupId' \
+  cloudformation/03_cluster_security.yaml
+check_yq "03 admits worker machine-config requests to the HAProxy group" "WorkerSecurityGroup.GroupId" \
+  '.Resources.LoadBalancerIngressWorkerMachineConfig.Properties.SourceSecurityGroupId' \
+  cloudformation/03_cluster_security.yaml
+check_yq "03 admits HAProxy API return traffic to masters" "LoadBalancerSecurityGroupId" \
+  '.Resources.MasterIngressLoadBalancerApi.Properties.SourceSecurityGroupId' \
+  cloudformation/03_cluster_security.yaml
+check_yq "03 admits HAProxy machine-config return traffic to masters" "LoadBalancerSecurityGroupId" \
+  '.Resources.MasterIngressLoadBalancerMachineConfig.Properties.SourceSecurityGroupId' \
+  cloudformation/03_cluster_security.yaml
+check_yq "04 attaches the master group to bootstrap for HAProxy return traffic" "MasterSecurityGroupId" \
+  '.Resources.BootstrapInstance.Properties.NetworkInterfaces[0].GroupSet[1]' \
+  cloudformation/04_cluster_bootstrap.yaml
 
 for specification in \
   'cloudformation/04_cluster_bootstrap.yaml HasBootstrapPrivateIp BootstrapInstance PrivateIpAddress BootstrapPrivateIp' \

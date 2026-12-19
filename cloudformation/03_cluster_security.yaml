@@ -215,6 +215,28 @@ Resources:
       FromPort: 22623
       ToPort: 22623
 
+  LoadBalancerIngressMasterMachineConfig:
+    Condition: HasLoadBalancerSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref LoadBalancerSecurityGroupId
+      SourceSecurityGroupId: !GetAtt MasterSecurityGroup.GroupId
+      Description: Machine config requests from control plane nodes
+      IpProtocol: tcp
+      FromPort: 22623
+      ToPort: 22623
+
+  LoadBalancerIngressWorkerMachineConfig:
+    Condition: HasLoadBalancerSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref LoadBalancerSecurityGroupId
+      SourceSecurityGroupId: !GetAtt WorkerSecurityGroup.GroupId
+      Description: Machine config requests from compute nodes
+      IpProtocol: tcp
+      FromPort: 22623
+      ToPort: 22623
+
   WorkerIngressLoadBalancerHttp:
     Condition: HasLoadBalancerSg
     Type: AWS::EC2::SecurityGroupIngress
