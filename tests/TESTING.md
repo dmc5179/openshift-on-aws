@@ -31,6 +31,13 @@ on exit (`--keep` to inspect). `iam` refuses to run if `openshift4-*` roles alre
 account, because the role names are fixed. Cost of an L1 run: a few interface endpoints and NLBs for
 minutes; `internal-nat` adds two NAT gateways.
 
+The platform-none HAProxy role has two local checks. `tests/haproxy-config-offline.sh` is part of
+`static.sh`; it renders bootstrap-present and bootstrap-absent configurations with two and three
+workers, verifies listeners, backend counts, checks and thresholds, and exercises the NLB and
+missing-IP exits without AWS or podman. `tests/haproxy-container.sh` is optional and is not run by
+`static.sh`; it installs the RHEL 9-compatible HAProxy package in UBI 9, validates both rendered
+configurations, starts the bootstrap-absent one, and probes ports 6443, 22623, 80, and 443.
+
 ## Matrix
 
 C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree with the template.

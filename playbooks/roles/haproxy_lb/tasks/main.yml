@@ -1,0 +1,16 @@
+---
+- name: Install the OpenShift HAProxy configuration
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: '{{ haproxy_config_path }}'
+    owner: root
+    group: root
+    mode: '0644'
+    validate: 'haproxy -c -f %s'
+  notify: Reload HAProxy
+
+- name: Enable and start HAProxy
+  ansible.builtin.service:
+    name: haproxy
+    enabled: true
+    state: started

@@ -72,6 +72,8 @@ echo "== lb-haproxy.yaml HAProxy load balancer template (offline)"
 "$here/lb-haproxy-offline.sh" || rc=1
 echo "== platform none / LoadBalancerMode none parameter files and install-config (offline)"
 "$here/platform-none-offline.sh" || rc=1
+echo "== platform-none HAProxy configuration (offline)"
+"$here/haproxy-config-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 # Scanned: the c2s templates plus the playbooks the CloudFormation path uses. A literal arn:aws: or

@@ -1,0 +1,61 @@
+# Managed by Ansible. Local edits will be replaced.
+global
+    log /dev/log local0
+    user haproxy
+    group haproxy
+    daemon
+
+defaults
+    log global
+    mode tcp
+    option dontlognull
+    timeout connect 10s
+    timeout client 1h
+    timeout server 1h
+    timeout tunnel 1h
+
+listen api-server-6443
+    bind *:6443
+    mode tcp
+    balance roundrobin
+    option httpchk GET /readyz HTTP/1.0
+    timeout check 10s
+{% if haproxy_bootstrap == 'present' %}
+    server bootstrap {{ haproxy_bootstrap_ip }}:6443 check check-ssl verify none inter 10s rise 2 fall 2
+{% endif %}
+{% for address in haproxy_master_ips %}
+    server master{{ loop.index0 }} {{ address }}:6443 check check-ssl verify none inter 10s rise 2 fall 2
+{% endfor %}
+
+listen machine-config-server-22623
+    bind *:22623
+    mode tcp
+    balance roundrobin
+    option httpchk GET /healthz HTTP/1.0
+    timeout check 10s
+{% if haproxy_bootstrap == 'present' %}
+    server bootstrap {{ haproxy_bootstrap_ip }}:22623 check check-ssl verify none inter 10s rise 2 fall 2
+{% endif %}
+{% for address in haproxy_master_ips %}
+    server master{{ loop.index0 }} {{ address }}:22623 check check-ssl verify none inter 10s rise 2 fall 2
+{% endfor %}
+
+listen ingress-http-80
+    bind *:80
+    mode tcp
+    balance source
+    option httpchk GET /healthz/ready HTTP/1.0
+    timeout check 5s
+{% for address in haproxy_worker_ips %}
+    server worker{{ loop.index0 }} {{ address }}:80 check port 1936 inter 10s rise 2 fall 2
+{% endfor %}
+
+listen ingress-https-443
+    bind *:443
+    mode tcp
+    balance source
+    option httpchk GET /healthz/ready HTTP/1.0
+    timeout check 5s
+{% for address in haproxy_worker_ips %}
+    server worker{{ loop.index0 }} {{ address }}:443 check port 1936 inter 10s rise 2 fall 2
+{% endfor %}

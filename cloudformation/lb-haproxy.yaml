@@ -388,7 +388,9 @@ Resources:
               timeout client 30s
               timeout server 30s
           HAPROXY
-            systemctl enable --now haproxy
+            # The placeholder has no listeners, so HAProxy 2.8 validates it but refuses to start.
+            # Enable it now; the Ansible HAProxy role installs listeners and starts the service.
+            systemctl enable haproxy
           fi
 
   Lb1Instance:
@@ -452,7 +454,9 @@ Resources:
               timeout client 30s
               timeout server 30s
           HAPROXY
-            systemctl enable --now haproxy
+            # The placeholder has no listeners, so HAProxy 2.8 validates it but refuses to start.
+            # Enable it now; the Ansible HAProxy role installs listeners and starts the service.
+            systemctl enable haproxy
           fi
 
   Lb0Eip:

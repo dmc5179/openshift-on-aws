@@ -1,0 +1,23 @@
+---
+ocp_platform: aws
+cf_load_balancer_mode: "{{ 'none' if ocp_platform == 'none' else 'nlb' }}"
+infrastructure_id: ''
+cf_stack_lb: "{{ infrastructure_id }}-lb"
+cf_stack_bootstrap: "{{ infrastructure_id }}-bootstrap"
+cf_stack_masters: "{{ infrastructure_id }}-masters"
+cf_stack_worker_prefix: "{{ infrastructure_id }}-worker"
+aws_region: ''
+aws_ssl_enabled: true
+
+lb_private_ips: []
+bootstrap_private_ip: ''
+master_private_ips: []
+worker_private_ips: []
+worker_count: 3
+
+haproxy_bootstrap: present
+lb_ssh_user: ec2-user
+lb_ssh_private_key_file: ''
+lb_ssh_common_args: ''
+
+haproxy_config_path: /etc/haproxy/haproxy.cfg
