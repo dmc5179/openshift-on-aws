@@ -107,13 +107,6 @@
   loop: "{{ cf_haproxy_worker_stacks.results | default([]) }}"
   when: worker_private_ips | length == 0
 
-- name: Normalize resolved addresses
-  ansible.builtin.set_fact:
-    haproxy_lb_ips: "{{ haproxy_lb_ips | map('trim') | list }}"
-    haproxy_bootstrap_ip: "{{ haproxy_bootstrap_ip | trim }}"
-    haproxy_master_ips: "{{ haproxy_master_ips | map('trim') | list }}"
-    haproxy_worker_ips: "{{ haproxy_worker_ips | map('trim') | list }}"
-
 - name: Check that every required HAProxy address was resolved
   ansible.builtin.assert:
     that:
@@ -130,6 +123,65 @@
       Check the fixed-IP variables or outputs of stacks {{ cf_stack_lb }}, {{ cf_stack_bootstrap }},
       {{ cf_stack_masters }}, and {{ cf_stack_worker_prefix }}-N.
 
+- name: Set the strict IPv4 validation pattern
+  ansible.builtin.set_fact:
+    haproxy_ipv4_pattern: >-
+      ^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])[.]){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z
+
+- name: Validate load balancer IPv4 addresses
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match(haproxy_ipv4_pattern)
+    fail_msg: >-
+      Invalid plain IPv4 address {{ item | to_json }} from
+      {{ ('lb_private_ips[' ~ address_index ~ ']') if lb_private_ips | length > 0
+         else ('stack ' ~ cf_stack_lb ~ ' output Lb' ~ address_index ~ 'PrivateIp') }}.
+      Use four decimal octets from 0 through 255 with no whitespace or hostname.
+  loop: '{{ haproxy_lb_ips }}'
+  loop_control:
+    index_var: address_index
+
+- name: Validate bootstrap IPv4 address
+  ansible.builtin.assert:
+    that:
+      - haproxy_bootstrap_ip is string
+      - haproxy_bootstrap_ip is match(haproxy_ipv4_pattern)
+    fail_msg: >-
+      Invalid plain IPv4 address {{ haproxy_bootstrap_ip | to_json }} from
+      {{ 'bootstrap_private_ip' if bootstrap_private_ip | length > 0
+         else ('stack ' ~ cf_stack_bootstrap ~ ' output BootstrapPrivateIp') }}.
+      Use four decimal octets from 0 through 255 with no whitespace or hostname.
+  when: haproxy_bootstrap == 'present'
+
+- name: Validate control-plane IPv4 addresses
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match(haproxy_ipv4_pattern)
+    fail_msg: >-
+      Invalid plain IPv4 address {{ item | to_json }} from
+      {{ ('master_private_ips[' ~ address_index ~ ']') if master_private_ips | length > 0
+         else ('stack ' ~ cf_stack_masters ~ ' output PrivateIPs item ' ~ address_index) }}.
+      Use four decimal octets from 0 through 255 with no whitespace or hostname.
+  loop: '{{ haproxy_master_ips }}'
+  loop_control:
+    index_var: address_index
+
+- name: Validate worker IPv4 addresses
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match(haproxy_ipv4_pattern)
+    fail_msg: >-
+      Invalid plain IPv4 address {{ item | to_json }} from
+      {{ ('worker_private_ips[' ~ address_index ~ ']') if worker_private_ips | length > 0
+         else ('stack ' ~ cf_stack_worker_prefix ~ '-' ~ address_index ~ ' output PrivateIP') }}.
+      Use four decimal octets from 0 through 255 with no whitespace or hostname.
+  loop: '{{ haproxy_worker_ips }}'
+  loop_control:
+    index_var: address_index
+
 - name: Add the load balancers to the in-memory inventory
   ansible.builtin.add_host:
     name: 'haproxy-lb-{{ lb_index }}'
@@ -138,8 +190,11 @@
     ansible_user: '{{ lb_ssh_user }}'
     ansible_ssh_private_key_file: >-
       {{ lb_ssh_private_key_file if lb_ssh_private_key_file | length > 0 else omit }}
+    ansible_host_key_checking: true
     ansible_ssh_common_args: >-
-      {{ lb_ssh_common_args if lb_ssh_common_args | length > 0 else omit }}
+      {{ [lb_ssh_common_args,
+          '-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=' ~ (lb_known_hosts_file | quote)]
+         | reject('equalto', '') | join(' ') }}
     haproxy_bootstrap: '{{ haproxy_bootstrap }}'
     haproxy_bootstrap_ip: '{{ haproxy_bootstrap_ip }}'
     haproxy_master_ips: '{{ haproxy_master_ips }}'

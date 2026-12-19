@@ -181,6 +181,7 @@ case $worker_count in ''|*[!0-9]*) echo "worker_count must be a number, got '$wo
 
 dom="$ocp_cluster_name.$ocp_base_domain"          # cluster FQDN base for every record
 ign_dir="$mirror_base/$ocp_cluster_name"          # like the role: ignition_configs = mirror_base/<cluster>
+dns_state_file="$ign_dir/.install-test-dns"        # platform-none A records: zone ID<TAB>record name
 bucket=${cf_bootstrap_ignition_location#s3://}
 bucket=${bucket%%/*}
 
@@ -384,12 +385,46 @@ alias_record() { # alias_record <zone-id> <record-name> <lb-zone-id> <lb-dns>
   echo "record: $2 -> alias $dns (zone $zone)"
 }
 
-a_record() { # a_record <zone-id> <record-name> <ip-0> <ip-1>: a dual-address TTL-60 record
-  local zone=$1 name=$2 ip0=$3 ip1=$4 batch
+dns_state_has() { # dns_state_has <zone-id> <record-name>: this run previously wrote the A record
+  local zone=$1 name=$2
+  [ -f "$dns_state_file" ] && awk -F '\t' -v zone="$zone" -v name="$name" \
+    '$1 == zone && $2 == name { found=1 } END { exit !found }' "$dns_state_file"
+}
+
+record_dns_write() { # record_dns_write <zone-id> <record-name>: persist ownership across resumes
+  local zone=$1 name=$2
+  dns_state_has "$zone" "$name" && return 0
+  mkdir -p -- "$ign_dir" || return 1
+  printf '%s\t%s\n' "$zone" "$name" >> "$dns_state_file"
+}
+
+restore_dns_state() { # restore_dns_state <saved-content>: generate_ignition recreates ign_dir
+  [ -n "$1" ] || return 0
+  mkdir -p -- "$ign_dir" || return 1
+  printf '%s\n' "$1" > "$dns_state_file"
+}
+
+a_record() { # a_record <zone-id> <record-name> <ip-0> <ip-1> <protect-existing yes|no>
+  local zone=$1 name=$2 ip0=$3 ip1=$4 protect=$5 batch sets n_found
+  if $yes && [ "$protect" = yes ] && ! dns_state_has "$zone" "$name"; then
+    sets=$(aws route53 list-resource-record-sets --hosted-zone-id "$zone" \
+      --query ResourceRecordSets --output json) || {
+        echo "FAIL could not check whether A record $name already exists in caller-owned zone $zone" >&2
+        return 1
+      }
+    n_found=$(jq --arg name "$name." \
+      '[.[] | select(.Type == "A" and ((.Name | sub("^\\\\052"; "*")) == $name))] | length' \
+      <<<"$sets") || return 1
+    if [ "${n_found:-0}" -gt 0 ]; then
+      echo "FAIL refusing to overwrite existing A record $name in caller-owned zone $zone; it is not listed in $dns_state_file" >&2
+      return 1
+    fi
+  fi
   batch=$(jq -nc --arg name "$name" --arg ip0 "$ip0" --arg ip1 "$ip1" \
     '{Changes:[{Action:"UPSERT",ResourceRecordSet:{Name:$name,Type:"A",TTL:60,
       ResourceRecords:[{Value:$ip0},{Value:$ip1}]}}]}') || return 1
   run aws route53 change-resource-record-sets --hosted-zone-id "$zone" --change-batch "$batch" || return 1
+  if $yes; then record_dns_write "$zone" "$name" || return 1; fi
   echo "record: $name -> $ip0, $ip1 (TTL 60, zone $zone)"
 }
 
@@ -460,6 +495,36 @@ purge_records() { # purge_records <zone-id> <apps yes|no>: delete the records th
   done < <(jq -c --argjson n "$names" \
       '.[] | select(.Name as $x | $n | index($x)) | {Changes:[{Action:"DELETE",ResourceRecordSet:.}]}' \
       <<<"$sets")
+  return "$rc"
+}
+
+purge_state_records() { # purge_state_records <zone-id>: delete only A records tracked for this zone
+  local z=$1 names sets batches batch rc=0
+  [ -f "$dns_state_file" ] || return 0
+  names=$(awk -F '\t' -v zone="$z" '$1 == zone { print $2 }' "$dns_state_file" | jq -R . | jq -s .) || return 1
+  [ "$names" != '[]' ] || return 0
+  if ! $yes; then
+    dry aws route53 list-resource-record-sets --hosted-zone-id "$z" --query ResourceRecordSets --output json
+    echo "  (only A records listed for zone $z in $dns_state_file: $names)"
+    dry aws route53 change-resource-record-sets --hosted-zone-id "$z" \
+      --change-batch '{"Changes":[{"Action":"DELETE","ResourceRecordSet":"<each tracked record found above>"}]}'
+    return 0
+  fi
+  aws route53 get-hosted-zone --id "$z" >/dev/null 2>&1 || { echo "gone: zone $z"; return 0; }
+  sets=$(aws route53 list-resource-record-sets --hosted-zone-id "$z" --query ResourceRecordSets \
+    --output json) || { echo "WARN: could not list the tracked records in zone $z"; return 1; }
+  batches=$(jq -c --argjson names "$names" '
+    .[] | (.Name | sub("^\\\\052"; "*") | rtrimstr(".")) as $name
+    | select($names | index($name))
+    | {Changes:[{Action:"DELETE",ResourceRecordSet:.}]}' <<<"$sets") || {
+      echo "WARN: could not parse the tracked records in zone $z"; return 1;
+    }
+  while read -r batch; do
+    [ -n "$batch" ] || continue
+    run aws route53 change-resource-record-sets --hosted-zone-id "$z" --change-batch "$batch" || {
+      echo "WARN: could not delete a tracked record in zone $z"; rc=1;
+    }
+  done <<<"$batches"
   return "$rc"
 }
 
@@ -633,8 +698,10 @@ stage_dns() {
   if [ "$ocp_platform" = none ]; then
     lb0_private=$(out "$cf_stack_lb" Lb0PrivateIp)
     lb1_private=$(out "$cf_stack_lb" Lb1PrivateIp)
-    a_record "$priv_zone" "api-int.$dom" "$lb0_private" "$lb1_private" || return 1
-    a_record "$priv_zone" "api.$dom" "$lb0_private" "$lb1_private" || return 1
+    a_record "$priv_zone" "api-int.$dom" "$lb0_private" "$lb1_private" \
+      "$([ -n "$aws_private_zone_id" ] && echo yes || echo no)" || return 1
+    a_record "$priv_zone" "api.$dom" "$lb0_private" "$lb1_private" \
+      "$([ -n "$aws_private_zone_id" ] && echo yes || echo no)" || return 1
   else
     # Alias api-int and api to the internal NLB (02's outputs, dns.sh).
     int_dns=$(out "$infrastructure_id-infra" InternalApiLoadBalancerDnsName)
@@ -652,7 +719,7 @@ stage_dns() {
       lb1_public=$(out "$cf_stack_lb" Lb1PublicIp)
       if [ "$lb_external_address_mode" = eip ] && usable_ip_pair "$lb0_public" "$lb1_public"; then
         if [ -n "$pub_zone" ]; then
-          a_record "$pub_zone" "api.$dom" "$lb0_public" "$lb1_public" || return 1
+          a_record "$pub_zone" "api.$dom" "$lb0_public" "$lb1_public" yes || return 1
         else
           manual_a_record "api.$dom" "no public hosted zone found" "$lb0_public" "$lb1_public"
         fi
@@ -670,7 +737,16 @@ stage_dns() {
 }
 
 stage_ignition() {
-  run_in "$playbooks" ansible-playbook generate_ignition.yaml -i "$inventory" -e @"$vars_file" || return 1
+  # generate_ignition deliberately recreates ign_dir. Preserve the platform-none DNS ownership
+  # state across that operation so resumed installs and teardown-only runs can delete only records
+  # this run wrote.
+  local saved_dns_state=""
+  [ -f "$dns_state_file" ] && saved_dns_state=$(<"$dns_state_file")
+  if ! run_in "$playbooks" ansible-playbook generate_ignition.yaml -i "$inventory" -e @"$vars_file"; then
+    restore_dns_state "$saved_dns_state"
+    return 1
+  fi
+  if $yes; then restore_dns_state "$saved_dns_state" || return 1; fi
   $yes || return 0
   [ -f "$ign_dir/metadata.json" ] || { echo "FAIL $ign_dir/metadata.json does not exist"; return 1; }
   local meta_id
@@ -737,7 +813,8 @@ stage_install() {
       # `sleep 30` in flight would outlive it (an orphan for up to 30 s). Kill the sleeper, exit.
       trap 'kill "${sleep_pid:-}" 2>/dev/null; exit' TERM INT
       while :; do
-        oc get csr -o name 2>/dev/null | xargs -r oc adm certificate approve >>"$log_dir/csrs.log" 2>&1
+        oc get csr -o name 2>/dev/null | xargs -r oc adm certificate approve 2>&1 \
+          | redact_stream >>"$log_dir/csrs.log"
         sleep 30 &
         sleep_pid=$!
         wait "$sleep_pid"
@@ -762,13 +839,14 @@ stage_install() {
     lb1_private=$(out "$cf_stack_lb" Lb1PrivateIp)
     # platform none uses HostNetwork ingress and its operator does not manage Route 53. The
     # operator-managed-record guard in apps_record remains unchanged for the platform-aws path.
-    a_record "$priv_zone" "*.apps.$dom" "$lb0_private" "$lb1_private" || return 1
+    a_record "$priv_zone" "*.apps.$dom" "$lb0_private" "$lb1_private" \
+      "$([ -n "$aws_private_zone_id" ] && echo yes || echo no)" || return 1
     if [ "$publish" = external ]; then
       lb0_public=$(out "$cf_stack_lb" Lb0PublicIp)
       lb1_public=$(out "$cf_stack_lb" Lb1PublicIp)
       if [ "$lb_external_address_mode" = eip ] && usable_ip_pair "$lb0_public" "$lb1_public"; then
         if [ -n "$pub_zone" ]; then
-          a_record "$pub_zone" "*.apps.$dom" "$lb0_public" "$lb1_public" || return 1
+          a_record "$pub_zone" "*.apps.$dom" "$lb0_public" "$lb1_public" yes || return 1
         else
           manual_a_record "*.apps.$dom" "no public hosted zone found" "$lb0_public" "$lb1_public"
         fi
@@ -840,6 +918,40 @@ stage_verify() {
   done
 }
 
+teardown_none_dns() { # remove owned DNS before the HAProxy stack releases its EIPs
+  local private_rc=0 dns_rc=0
+  find_zones false
+  ! $yes && [ -z "$aws_private_zone_id" ] && zone_created=true
+  if [ -n "$priv_zone" ]; then
+    if [ -z "$aws_private_zone_id" ]; then
+      purge_records "$priv_zone" yes || { private_rc=1; dns_rc=1; }
+      if [ "$private_rc" = 0 ] && $zone_created; then
+        if ! $yes || aws route53 get-hosted-zone --id "$priv_zone" >/dev/null 2>&1; then
+          run aws route53 delete-hosted-zone --id "$priv_zone" || {
+            echo "WARN: zone $priv_zone not deleted"; dns_rc=1;
+          }
+        else
+          echo "gone: zone $priv_zone"
+        fi
+      fi
+    else
+      purge_state_records "$priv_zone" || dns_rc=1
+    fi
+  fi
+  # Public zones are never created by this script. Only eip mode writes there, and only records
+  # persisted in the state file belong to this run.
+  if [ "$publish" = external ] && [ "$lb_external_address_mode" = eip ] && [ -n "$pub_zone" ]; then
+    purge_state_records "$pub_zone" || dns_rc=1
+  fi
+  if [ "$dns_rc" != 0 ]; then
+    echo "WARN: DNS cleanup failed; keeping HAProxy stack $cf_stack_lb so its EIPs are not released." >&2
+    echo "WARN: delete these state-listed Route 53 records, then rerun --teardown-only:" >&2
+    if [ -f "$dns_state_file" ]; then sed 's/^/  /' "$dns_state_file" >&2
+    else echo "  (review the records in zones ${priv_zone:-<none>} and ${pub_zone:-<none>})" >&2; fi
+    return 1
+  fi
+}
+
 stage_teardown() {
   teardown_done=true
   # 1. The cluster's own resources (instances, load balancer registrations, ...).
@@ -865,6 +977,9 @@ stage_teardown() {
     cfn_delete "$infrastructure_id-security" || echo "WARN: $infrastructure_id-security not deleted"
   fi
   if [ "$ocp_platform" = none ]; then
+    # DNS first: deleting this stack releases its EIPs. A failed purge is a hard stop so public
+    # records cannot be left pointing at addresses that AWS may reassign.
+    teardown_none_dns || return 1
     cfn_delete "$cf_stack_lb" || echo "WARN: $cf_stack_lb not deleted"
   else
     cfn_delete "$infrastructure_id-infra" || echo "WARN: $infrastructure_id-infra not deleted"
@@ -883,25 +998,24 @@ stage_teardown() {
     run aws s3 rm --recursive --only-show-errors "s3://$bucket"
     run aws s3api delete-bucket --bucket "$bucket" || echo "WARN: bucket $bucket not deleted"
   fi
-  # 4. DNS. A --teardown-only run has no zone IDs from the earlier run, so find them: the private
-  #    zone this script creates carries the comment "c2s-install-test <infra>". Records first
-  #    (Route 53 refuses to delete a zone that still has them), then the zone if this script made it.
-  find_zones false
-  ! $yes && [ -z "$aws_private_zone_id" ] && zone_created=true
-  if [ -n "$priv_zone" ]; then
-    if [ "$ocp_platform" = none ]; then purge_records "$priv_zone" yes
-    else purge_records "$priv_zone" "$([ -z "$aws_private_zone_id" ] && echo yes || echo no)"; fi
-    if $zone_created; then
-      if ! $yes || aws route53 get-hosted-zone --id "$priv_zone" >/dev/null 2>&1; then
-        run aws route53 delete-hosted-zone --id "$priv_zone" || echo "WARN: zone $priv_zone not deleted"
-      else
-        echo "gone: zone $priv_zone"
+  # 4. Platform-aws DNS retains its established ordering and ownership rules. Platform-none DNS
+  #    was already removed before its LB stack so EIPs could not be released first.
+  if [ "$ocp_platform" != none ]; then
+    find_zones false
+    ! $yes && [ -z "$aws_private_zone_id" ] && zone_created=true
+    if [ -n "$priv_zone" ]; then
+      purge_records "$priv_zone" "$([ -z "$aws_private_zone_id" ] && echo yes || echo no)"
+      if $zone_created; then
+        if ! $yes || aws route53 get-hosted-zone --id "$priv_zone" >/dev/null 2>&1; then
+          run aws route53 delete-hosted-zone --id "$priv_zone" || echo "WARN: zone $priv_zone not deleted"
+        else
+          echo "gone: zone $priv_zone"
+        fi
       fi
     fi
-  fi
-  if [ "$publish" = external ] && [ -n "$pub_zone" ]; then
-    if [ "$ocp_platform" = none ]; then purge_records "$pub_zone" yes
-    else purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"; fi
+    if [ "$publish" = external ] && [ -n "$pub_zone" ]; then
+      purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"
+    fi
   fi
   # 5. Remove every local secret generated for this cluster. A caller's SSH key outside
   #    mirror_base is never ours to delete.
