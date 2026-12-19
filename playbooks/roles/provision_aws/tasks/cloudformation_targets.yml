@@ -17,6 +17,17 @@
       - ocp_cluster_publish in ['Internal', 'External']
     fail_msg: "ocp_cluster_publish must be Internal or External, not '{{ ocp_cluster_publish }}'"
 
+- name: Platform-none target handling
+  ansible.builtin.debug:
+    msg: >-
+      cf_load_balancer_mode=none: HAProxy backends are configured by the HAProxy role; there are no
+      Network Load Balancer target groups to register here.
+  when: cf_load_balancer_mode == 'none'
+
+- name: Stop target registration after the platform-none message
+  ansible.builtin.meta: end_play
+  when: cf_load_balancer_mode == 'none'
+
 - name: Read the CloudFormation stack outputs
   amazon.aws.cloudformation_info:
     stack_name: '{{ item }}'

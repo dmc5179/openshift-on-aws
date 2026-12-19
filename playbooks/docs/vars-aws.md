@@ -25,6 +25,31 @@ variables for publish Internal/External and the CloudFormation path. Defaults ar
 | vpc_cidr | `10.0.0.0/16` | VPC CIDR: 01's `VpcCidr`, and 03/04 allow cluster traffic from it |
 | external_api_allowed_cidr | `''` | Required for External: clients allowed to reach 6443 through the external NLB (03 `ExternalApiAllowedCidr`) |
 
+## Outposts / platform none
+
+Set `ocp_platform: none`; `cf_load_balancer_mode` then defaults to `none`. The preflight currently
+requires these two choices to match. This changes the stack order to 01 → lb → 03 → 04-06 and omits
+02. The lb stack uses `cloudformation/lb-haproxy.yaml`; its `LbSecurityGroupId` output is passed to 03.
+
+| Variable | Default | Description |
+|---|---|---|
+| ocp_platform | `aws` | `none` selects the Outposts platform-none install-config and HAProxy path |
+| cf_load_balancer_mode | `none` for platform none, otherwise `nlb` | Load-balancer stack selection; the two modes are paired for now |
+| cf_stack_lb | `<infrastructure_id>-lb` | HAProxy CloudFormation stack name |
+| aws_outpost_arn, aws_availability_zone | `''` | Optional 01 Outpost ARN and its parent availability zone |
+| aws_local_gateway_id, aws_local_gateway_route_table_id | `''` | Optional local gateway and route-table association inputs for 01 |
+| aws_onprem_cidrs | `[]` | Up to three on-premises routes for 01 |
+| lb_ami_id, lb_key_name | `''` (required in none mode) | RHEL 9 HAProxy AMI and SSH key pair |
+| lb_instance_type | `m6i.large` | HAProxy instance type |
+| lb_subnet_ids, lb_private_ips | `[]` (two required in none mode) | Two HAProxy subnets and their fixed IPv4 addresses |
+| lb_external_address_mode | `none` | `none` or `eip`; EIPs are for the connected commercial simulation |
+| external_ingress_allowed_cidr, internal_client_cidr | `''` | Optional external 80/443 source and additional internal 6443/80/443 source |
+| lb_create_placement_group | `true` | Create the HAProxy spread placement group |
+| bootstrap_private_ip | `''` | Optional fixed 04 address |
+| master_private_ips | `[]` | Empty or three fixed 05 addresses |
+| worker_private_ips | `[]` | Empty or one fixed 06 address per worker |
+| cf_placement_group_name | `''` | Optional 05/06 spread placement group |
+
 ## CloudFormation path (`cloudformation/`)
 
 `cloudformation_preflight.yaml` checks the region (read-only) and writes one parameter file per
@@ -49,7 +74,7 @@ groups after 04 and 05.
 | cf_check_instance_types | `true` | Check instance type offerings; needs the `aws` CLI on the host |
 | cf_bootstrap_ignition_location | `''` | `s3://<bucket>/bootstrap.ign` for 04 |
 | cf_instance_profiles | `aws_instance_profiles` | 04-06 instance profile names |
-| cf_root_volume_type | `aws_root_volume_type` | 05/06 `RootVolumeType` |
+| cf_root_volume_type | `aws_root_volume_type` | 05/06 `RootVolumeType`, and 04 in platform-none mode |
 | cf_metadata_http_tokens | `aws_metadata_http_tokens` | 04-06 `MetadataHttpTokens` (`required` for IMDSv2) |
 | cf_targets_bootstrap_state | `present` | `absent` removes the bootstrap node from the target groups after bootstrap completes |
 

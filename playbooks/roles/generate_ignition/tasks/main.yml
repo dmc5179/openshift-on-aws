@@ -8,7 +8,8 @@
   ansible.builtin.assert:
     that:
       - ocp_cluster_publish in ['Internal', 'External']
-      - platform != 'aws' or rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
+      - ocp_platform in ['aws', 'none']
+      - ocp_platform != 'aws' or rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
       - ingress_dns_management_policy in ['Managed', 'Unmanaged']
     fail_msg: >-
       ocp_cluster_publish must be Internal or External (is '{{ ocp_cluster_publish }}'). On AWS, rhcos_ami_id
@@ -22,7 +23,7 @@
 - name: Check the CA inputs
   ansible.builtin.assert:
     that:
-      - platform != 'aws' or aws_iso_partition == '' or (region_ca | trim | length > 0)
+      - ocp_platform != 'aws' or aws_iso_partition == '' or (region_ca | trim | length > 0)
       - region_ca | trim | length == 0 or '-----BEGIN CERTIFICATE-----' in region_ca
       - additional_cas | trim | length == 0 or '-----BEGIN CERTIFICATE-----' in additional_cas
     fail_msg: >-
@@ -196,7 +197,7 @@
     paths: "{{ ignition_configs }}/openshift"
     patterns: "{{ upi_machine_manifest_patterns + ([] if keep_worker_machinesets | bool else upi_worker_machineset_patterns) }}"
   register: upi_machine_manifests
-  when: platform == 'aws'
+  when: ocp_platform in ['aws', 'none']
   tags:
     - manifests
 
@@ -207,7 +208,7 @@
   loop: "{{ upi_machine_manifests.files | default([]) }}"
   loop_control:
     label: "{{ item.path | basename }}"
-  when: platform == 'aws'
+  when: ocp_platform in ['aws', 'none']
   tags:
     - manifests
 
@@ -216,7 +217,7 @@
 # (aws-iso-f in 4.22).
 - name: Add the trust bundle to cloud-provider-config (ISO partitions the installer misses)
   ansible.builtin.include_tasks: aws_cloud_ca_manifest.yml
-  when: platform == 'aws' and cloud_ca_workaround_needed | bool
+  when: ocp_platform == 'aws' and cloud_ca_workaround_needed | bool
 
 - name: Set masters to unschedulable
   replace:
@@ -301,30 +302,32 @@
   set_fact:
     aws_access_key_id: "{{ lookup('env', 'AWS_ACCESS_KEY_ID') }}"
   when:
-    - (platform is match("aws"))
+    - ocp_platform == 'aws'
 
 - name: Set secret access key fact
   set_fact:
     aws_secret_access_key_id: "{{ lookup('env', 'AWS_SECRET_ACCESS_KEY') }}"
   when:
-    - (platform is match("aws"))
+    - ocp_platform == 'aws'
 
 - name: Set session token fact
   set_fact:
     aws_session_token: "{{ lookup('env', 'AWS_SESSION_TOKEN') }}"
   when:
-    - (platform is match("aws"))
+    - ocp_platform == 'aws'
 
 - name: Remove existing cloud credentials config
   file:
     path: "{{ ignition_configs }}/openshift/99_cloud-creds-secret.yaml"
     state: absent
+  when: ocp_platform == 'aws'
 
 - name: Add STS AWS API cloud credentials config
   template:
     src: 99_cloud-creds-secret.yaml.j2
     dest: "{{ ignition_configs }}/openshift/99_cloud-creds-secret.yaml"
     mode: 0644
+  when: ocp_platform == 'aws'
   tags:
     - manifests
 
@@ -449,7 +452,7 @@
     path: "{{ ignition_configs }}/manifests/cluster-dns-02-config.yml"
   register: dns_manifest_stat
   when:
-    - platform == 'aws'
+    - ocp_platform == 'aws'
     - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
   tags:
     - manifests
@@ -461,7 +464,7 @@
       {{ ignition_configs }}/manifests/cluster-dns-02-config.yml does not exist: run the manifests
       tag (openshift-install create manifests) before this override.
   when:
-    - platform == 'aws'
+    - ocp_platform == 'aws'
     - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
     - not dns_manifest_stat.stat.exists
   tags:
@@ -472,7 +475,7 @@
     path: "{{ ignition_configs }}/manifests/cluster-dns-02-config.yml"
   register: dns_manifest_slurped
   when:
-    - platform == 'aws'
+    - ocp_platform == 'aws'
     - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
   tags:
     - manifests
@@ -496,7 +499,7 @@
     dest: "{{ ignition_configs }}/manifests/cluster-dns-02-config.yml"
     mode: '0644'
   when:
-    - platform == 'aws'
+    - ocp_platform == 'aws'
     - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
   tags:
     - manifests
@@ -509,7 +512,7 @@
 # R1: the bootstrap's /opt/openshift/tls/cloud-ca-cert.pem, skipped by the installer in the same cases.
 - name: Add the trust bundle to the bootstrap cloud CA file (ISO partitions the installer misses)
   ansible.builtin.include_tasks: aws_cloud_ca_bootstrap.yml
-  when: platform == 'aws' and cloud_ca_workaround_needed | bool
+  when: ocp_platform == 'aws' and cloud_ca_workaround_needed | bool
   tags:
     - ignition
 

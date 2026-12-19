@@ -13,6 +13,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 role=$(cd "$here/../playbooks/roles/generate_ignition" && pwd)
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 fails=0
+mkdir -p "$d/ansible-local" "$d/ansible-remote"
+export ANSIBLE_LOCAL_TEMP="$d/ansible-local" ANSIBLE_REMOTE_TEMP="$d/ansible-remote"
 b64=$(printf 'x' | base64)
 cat > "$d/p.yml" <<EOF
 - hosts: localhost

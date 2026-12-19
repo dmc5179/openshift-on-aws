@@ -33,12 +33,71 @@
       - (cf_az_count | int) in [1, 2, 3]
       - (worker_count | int) >= 2
       - rhcos_ami_id is defined and rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
+      - cf_load_balancer_mode in ['nlb', 'none']
+      - (cf_load_balancer_mode == 'none') == (ocp_platform == 'none')
+      - aws_onprem_cidrs | length <= 3
     fail_msg: >-
       Needs: infrastructure_id (lower case, letters, digits and hyphens, at most 27 characters);
       ocp_cluster_publish Internal or External, with external_api_allowed_cidr for External;
       cf_egress_mode nat, nat-shared or none; cf_az_count 1-3; worker_count of at least 2 (the install docs
       require two compute machines during installation); rhcos_ami_id, the RHCOS AMI you built or
       copied into this region (ami- followed by 8 or 17 hex digits).
+
+- name: Check the platform-none load balancer variables
+  ansible.builtin.assert:
+    that:
+      - lb_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
+      - lb_key_name | length > 0
+      - lb_subnet_ids | length == 2
+      - lb_subnet_ids | select('match', '^subnet-[0-9a-f]+$') | list | length == 2
+      - lb_private_ips | length == 2
+      - lb_external_address_mode in ['none', 'eip']
+      - master_private_ips | length in [0, 3]
+      - worker_private_ips | length in [0, worker_count | int]
+    fail_msg: >-
+      platform none needs lb_ami_id, lb_key_name, exactly two lb_subnet_ids and lb_private_ips,
+      lb_external_address_mode none or eip, and either no fixed node IPs or three master IPs and one
+      worker IP per worker.
+  when: cf_load_balancer_mode == 'none'
+
+- name: Read the HAProxy subnets
+  amazon.aws.ec2_vpc_subnet_info:
+    subnet_ids: '{{ lb_subnet_ids }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  register: cf_lb_subnets
+  when: cf_load_balancer_mode == 'none'
+  tags: [aws_api]
+
+# Python's standard ipaddress module gives strict IPv4 and subnet-membership checks without adding
+# another Ansible collection. Empty fixed-IP variables and unknown subnet CIDRs are intentionally skipped.
+- name: Validate platform-none fixed IPv4 addresses
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -c
+      - >-
+        import ipaddress,json,sys; d=json.loads(sys.argv[1]); ips=d['ips'];
+        assert len(ips)==len(set(ips)), 'fixed private IPs must be unique';
+        [ipaddress.IPv4Address(x) for x in ips];
+        [(lambda ip,net: (_ for _ in ()).throw(AssertionError(ip+' is outside '+net))
+          if ipaddress.IPv4Address(ip) not in ipaddress.IPv4Network(net) else None)(ip,net)
+         for ip,net in d['pairs']]
+      - >-
+        {{ {'ips': ([bootstrap_private_ip] + master_private_ips + worker_private_ips + lb_private_ips)
+                    | reject('equalto', '') | list,
+            'pairs': cf_fixed_ip_subnet_pairs} | to_json }}
+  vars:
+    cf_lb_cidrs: "{{ cf_lb_subnets.subnets | default([]) | items2dict(key_name='id', value_name='cidr_block') }}"
+    cf_fixed_ip_subnet_pairs: >-
+      {%- set out = [] -%}
+      {%- for ip, subnet in lb_private_ips | zip(lb_subnet_ids)
+            if subnet in cf_lb_cidrs and cf_lb_cidrs[subnet] | length > 0 -%}
+      {%- set _ = out.append([ip, cf_lb_cidrs[subnet]]) -%}
+      {%- endfor -%}
+      {{ out }}
+  changed_when: false
+  when: cf_load_balancer_mode == 'none'
 
 # The AWS modules (boto3/botocore) pick the endpoints from the SDK's partition data. An SDK older than a
 # partition doesn't fail on its regions: us-isof-south-1 still matches the commercial partition's region
@@ -82,6 +141,7 @@
       from the NLB security groups; cf_existing_security_groups skips 03. Set one of them false.
   when:
     - aws_nlb_security_groups | default(false) | bool
+    - cf_load_balancer_mode == 'nlb'
     - cf_existing_security_groups | bool
 
 # B5a. The region CA is the only CA in 04's bootstrap Ignition pointer config, so Ignition can fetch
@@ -185,6 +245,45 @@
                                       | selectattr('state', 'in', ['available', 'Available'])
                                       | map(attribute='service_name') | map('regex_replace', '^.*\\.', '') | list }}"
 
+    - name: Validate fixed node IPs against existing subnet CIDRs
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - >-
+            import ipaddress,json,sys; p=json.loads(sys.argv[1]);
+            [(lambda ip,net: (_ for _ in ()).throw(AssertionError(ip+' is outside '+net))
+              if ipaddress.IPv4Address(ip) not in ipaddress.IPv4Network(net) else None)(ip,net)
+             for ip,net in p]
+          - '{{ cf_node_ip_subnet_pairs | to_json }}'
+      vars:
+        cf_private_cidrs: >-
+          {%- set out = {} -%}
+          {%- for s in cf_byo_subnets.subnets | default([]) if s.cidr_block is defined -%}
+          {%- set _ = out.update({s.id: s.cidr_block}) -%}
+          {%- endfor -%}
+          {{ out }}
+        cf_node_ip_subnet_pairs: >-
+          {%- set out = [] -%}
+          {%- if bootstrap_private_ip | length > 0 and private_subnet_ids[0] in cf_private_cidrs -%}
+          {%- set _ = out.append([bootstrap_private_ip, cf_private_cidrs[private_subnet_ids[0]]]) -%}
+          {%- endif -%}
+          {%- for ip in master_private_ips -%}
+          {%- set subnet = private_subnet_ids[loop.index0 % (private_subnet_ids | length)] -%}
+          {%- if subnet in cf_private_cidrs -%}
+          {%- set _ = out.append([ip, cf_private_cidrs[subnet]]) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- for ip in worker_private_ips -%}
+          {%- set subnet = private_subnet_ids[loop.index0 % (private_subnet_ids | length)] -%}
+          {%- if subnet in cf_private_cidrs -%}
+          {%- set _ = out.append([ip, cf_private_cidrs[subnet]]) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out }}
+      changed_when: false
+      when: cf_load_balancer_mode == 'none'
+
     - name: Fail on subnets or a VPC CIDR that don't match
       ansible.builtin.fail:
         msg: >-
@@ -200,16 +299,19 @@
     # Warnings only: the VPC's owner may route AWS traffic through a NAT or proxy instead of endpoints,
     # and may not let the installer tag their subnets.
     - name: Report what the existing VPC lacks
+      vars:
+        expected_services: "{{ ['s3', 'ec2'] + (['elasticloadbalancing'] if cf_load_balancer_mode == 'nlb' else []) }}"
       ansible.builtin.debug:
         msg: >-
-          {{ ('No available VPC endpoint for ' ~ (['s3', 'ec2', 'elasticloadbalancing'] | difference(cf_byo_endpoint_services) | sort | join(', '))
+          {{ ('No available VPC endpoint for ' ~ (expected_services | difference(cf_byo_endpoint_services) | sort | join(', '))
               ~ ' in ' ~ vpc_id ~ ': the cluster needs another path to those APIs (NAT, proxy). ')
-             if ['s3', 'ec2', 'elasticloadbalancing'] | difference(cf_byo_endpoint_services) | length > 0 else '' }}
+             if expected_services | difference(cf_byo_endpoint_services) | length > 0 else '' }}
           {{- ('Private subnets without the kubernetes.io/role/internal-elb tag: ' ~ (cf_byo_untagged | join(', '))
-              ~ ' (the router load balancer picks subnets by that tag).') if cf_byo_untagged | length > 0 else '' }}
+              ~ ' (the router load balancer picks subnets by that tag).')
+             if cf_load_balancer_mode == 'nlb' and cf_byo_untagged | length > 0 else '' }}
       when: >-
-        ['s3', 'ec2', 'elasticloadbalancing'] | difference(cf_byo_endpoint_services) | length > 0
-        or cf_byo_untagged | length > 0
+        expected_services | difference(cf_byo_endpoint_services) | length > 0
+        or (cf_load_balancer_mode == 'nlb' and cf_byo_untagged | length > 0)
 
 # A30. Security groups another team created: no 03 stack, 04-06 get the two IDs. The preflight can't
 # know the full rule set 03 creates, so it fails only on what the stacks need to start (the IDs exist
@@ -313,7 +415,7 @@
     cf_endpoint_services: >-
       {{ (['s3']
           + (['ec2'] if cf_create_ec2_endpoint | bool else [])
-          + (['elasticloadbalancing'] if cf_create_elb_endpoint | bool else [])
+          + (['elasticloadbalancing'] if cf_create_elb_endpoint | bool and cf_load_balancer_mode == 'nlb' else [])
           + (['sts'] if cf_create_sts_endpoint | bool else []))
          | map('regex_replace', '^', cf_vpc_endpoint_service_prefix ~ '.' ~ aws_region ~ '.') | list }}
 

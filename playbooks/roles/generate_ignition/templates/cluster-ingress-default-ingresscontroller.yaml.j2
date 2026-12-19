@@ -5,6 +5,16 @@ metadata:
   name: default
   namespace: openshift-ingress-operator
 spec:
+{% if ocp_platform == 'none' %}
+  replicas: {{ worker_count }}
+  nodePlacement:
+    nodeSelector:
+      matchLabels:
+        node-role.kubernetes.io/worker: ""
+  endpointPublishingStrategy:
+    type: HostNetwork
+  # platform none intentionally leaves the image registry at its Removed default.
+{% else %}
   endpointPublishingStrategy:
     loadBalancer:
       scope: {{ ocp_cluster_publish }}
@@ -14,6 +24,7 @@ spec:
         aws:
           type: NLB
     type: LoadBalancerService
+{% endif %}
 status:
   availableReplicas: 0
   domain: ""
