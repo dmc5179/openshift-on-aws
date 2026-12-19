@@ -1,0 +1,149 @@
+---
+- name: Check HAProxy mode and bootstrap state
+  ansible.builtin.assert:
+    that:
+      - cf_load_balancer_mode in ['none', 'nlb']
+      - haproxy_bootstrap in ['present', 'absent']
+    fail_msg: >-
+      cf_load_balancer_mode must be none or nlb, and haproxy_bootstrap must be present or absent.
+
+- name: Report that the NLB flow needs no HAProxy changes
+  ansible.builtin.debug:
+    msg: >-
+      cf_load_balancer_mode=nlb: HAProxy hosts are not used; no hosts were added and no configuration was changed.
+  when: cf_load_balancer_mode == 'nlb'
+
+- name: Stop HAProxy configuration for NLB mode
+  ansible.builtin.meta: end_play
+  when: cf_load_balancer_mode == 'nlb'
+
+- name: Check supplied fixed-IP lists
+  ansible.builtin.assert:
+    that:
+      - lb_private_ips | length in [0, 2]
+      - master_private_ips | length in [0, 3]
+      - worker_private_ips | length in [0, worker_count | int]
+      - (worker_count | int) > 0
+    fail_msg: >-
+      Fixed-IP lists must contain exactly two LB addresses, three master addresses, and worker_count
+      worker addresses when supplied. Leave a list empty to resolve it from CloudFormation.
+
+- name: Check settings needed for CloudFormation address lookup
+  ansible.builtin.assert:
+    that:
+      - infrastructure_id | length > 0
+      - aws_region | length > 0
+    fail_msg: >-
+      infrastructure_id and aws_region are required when any address must be resolved from CloudFormation.
+  when:
+    - lb_private_ips | length == 0 or master_private_ips | length == 0 or
+      worker_private_ips | length == 0 or
+      (haproxy_bootstrap == 'present' and bootstrap_private_ip | length == 0)
+
+- name: Read the HAProxy load balancer stack
+  amazon.aws.cloudformation_info:
+    stack_name: '{{ cf_stack_lb }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled }}'
+  register: cf_haproxy_lb_stack
+  when: lb_private_ips | length == 0
+
+- name: Read the bootstrap stack
+  amazon.aws.cloudformation_info:
+    stack_name: '{{ cf_stack_bootstrap }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled }}'
+  register: cf_haproxy_bootstrap_stack
+  when:
+    - haproxy_bootstrap == 'present'
+    - bootstrap_private_ip | length == 0
+
+- name: Read the control-plane stack
+  amazon.aws.cloudformation_info:
+    stack_name: '{{ cf_stack_masters }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled }}'
+  register: cf_haproxy_master_stack
+  when: master_private_ips | length == 0
+
+- name: Read the worker stacks
+  amazon.aws.cloudformation_info:
+    stack_name: '{{ cf_stack_worker_prefix }}-{{ item }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled }}'
+  loop: '{{ range(worker_count | int) | list }}'
+  register: cf_haproxy_worker_stacks
+  when: worker_private_ips | length == 0
+
+- name: Collect CloudFormation stack outputs
+  ansible.builtin.set_fact:
+    cf_haproxy_lb_outputs: >-
+      {{ (cf_haproxy_lb_stack.cloudformation | default({})).get(cf_stack_lb, {}).get('stack_outputs', {}) }}
+    cf_haproxy_bootstrap_outputs: >-
+      {{ (cf_haproxy_bootstrap_stack.cloudformation | default({})).get(cf_stack_bootstrap, {}).get('stack_outputs', {}) }}
+    cf_haproxy_master_outputs: >-
+      {{ (cf_haproxy_master_stack.cloudformation | default({})).get(cf_stack_masters, {}).get('stack_outputs', {}) }}
+
+- name: Resolve load balancer, bootstrap, and control-plane addresses
+  ansible.builtin.set_fact:
+    haproxy_lb_ips: >-
+      {{ lb_private_ips if lb_private_ips | length > 0
+         else [cf_haproxy_lb_outputs.Lb0PrivateIp | default(''),
+               cf_haproxy_lb_outputs.Lb1PrivateIp | default('')] }}
+    haproxy_bootstrap_ip: >-
+      {{ bootstrap_private_ip if bootstrap_private_ip | length > 0
+         else cf_haproxy_bootstrap_outputs.BootstrapPrivateIp | default('') }}
+    haproxy_master_ips: >-
+      {{ master_private_ips if master_private_ips | length > 0
+         else (cf_haproxy_master_outputs.PrivateIPs | default('')).split(',') }}
+    haproxy_worker_ips: "{{ worker_private_ips if worker_private_ips | length > 0 else [] }}"
+
+- name: Collect worker addresses from stack outputs
+  ansible.builtin.set_fact:
+    haproxy_worker_ips: >-
+      {{ haproxy_worker_ips
+         + [(item.cloudformation | default({})).get(cf_stack_worker_prefix ~ '-' ~ item.item,
+                                                     {}).get('stack_outputs', {}).get('PrivateIP', '')] }}
+  loop: "{{ cf_haproxy_worker_stacks.results | default([]) }}"
+  when: worker_private_ips | length == 0
+
+- name: Normalize resolved addresses
+  ansible.builtin.set_fact:
+    haproxy_lb_ips: "{{ haproxy_lb_ips | map('trim') | list }}"
+    haproxy_bootstrap_ip: "{{ haproxy_bootstrap_ip | trim }}"
+    haproxy_master_ips: "{{ haproxy_master_ips | map('trim') | list }}"
+    haproxy_worker_ips: "{{ haproxy_worker_ips | map('trim') | list }}"
+
+- name: Check that every required HAProxy address was resolved
+  ansible.builtin.assert:
+    that:
+      - haproxy_lb_ips | length == 2
+      - haproxy_lb_ips | select('equalto', '') | list | length == 0
+      - haproxy_master_ips | length == 3
+      - haproxy_master_ips | select('equalto', '') | list | length == 0
+      - haproxy_worker_ips | length == worker_count | int
+      - haproxy_worker_ips | select('equalto', '') | list | length == 0
+      - haproxy_bootstrap == 'absent' or haproxy_bootstrap_ip | length > 0
+    fail_msg: >-
+      Could not resolve every required IP address. Need two HAProxy hosts, three masters,
+      worker_count workers, and a bootstrap address while haproxy_bootstrap=present.
+      Check the fixed-IP variables or outputs of stacks {{ cf_stack_lb }}, {{ cf_stack_bootstrap }},
+      {{ cf_stack_masters }}, and {{ cf_stack_worker_prefix }}-N.
+
+- name: Add the load balancers to the in-memory inventory
+  ansible.builtin.add_host:
+    name: 'haproxy-lb-{{ lb_index }}'
+    groups: haproxy_lbs
+    ansible_host: '{{ item }}'
+    ansible_user: '{{ lb_ssh_user }}'
+    ansible_ssh_private_key_file: >-
+      {{ lb_ssh_private_key_file if lb_ssh_private_key_file | length > 0 else omit }}
+    ansible_ssh_common_args: >-
+      {{ lb_ssh_common_args if lb_ssh_common_args | length > 0 else omit }}
+    haproxy_bootstrap: '{{ haproxy_bootstrap }}'
+    haproxy_bootstrap_ip: '{{ haproxy_bootstrap_ip }}'
+    haproxy_master_ips: '{{ haproxy_master_ips }}'
+    haproxy_worker_ips: '{{ haproxy_worker_ips }}'
+  loop: '{{ haproxy_lb_ips }}'
+  loop_control:
+    index_var: lb_index

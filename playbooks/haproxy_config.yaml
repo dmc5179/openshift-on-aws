@@ -1,0 +1,26 @@
+---
+# Configure the two RHEL HAProxy hosts used by the platform-none Outposts flow.
+# Fixed address variables take precedence; otherwise the node and load-balancer
+# addresses are read from the CloudFormation stacks created by the UPI flow.
+#
+# During bootstrap:
+#   ansible-playbook haproxy_config.yaml -e haproxy_bootstrap=present
+# After bootstrap completes:
+#   ansible-playbook haproxy_config.yaml -e haproxy_bootstrap=absent
+- name: Resolve HAProxy hosts and backend addresses
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: HAProxy | Resolve load balancer and node addresses
+      ansible.builtin.include_role:
+        name: haproxy_lb
+        tasks_from: resolve
+
+- name: Configure HAProxy load balancers
+  hosts: haproxy_lbs
+  gather_facts: false
+  become: true
+  roles:
+    - role: haproxy_lb

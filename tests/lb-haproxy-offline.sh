@@ -57,6 +57,10 @@ done
 
 check_cmd "user data contains no AWS CLI calls" no_aws_cli_in_user_data
 
+check_cmd "placeholder enables HAProxy without starting its listener-free configuration" \
+  bash -c '[ "$(rg -c "systemctl enable haproxy" "$1")" -eq 2 ] && ! rg -q "enable --now haproxy" "$1"' \
+  bash "$template"
+
 if [ "$fails" -ne 0 ]; then
   echo "failures: $fails"
   exit 1

@@ -39,8 +39,36 @@ preinstalled, for example one built with RHEL image builder. An AMI without HAPr
 when it can reach RHUI or another package repository during first boot. On a disconnected rack,
 preinstall HAProxy. For a FIPS cluster, use a FIPS-enabled RHEL 9 AMI.
 
-The template writes a non-listening placeholder configuration and leaves the hosts reachable by SSH.
-The provisioning playbook then installs the real HAProxy configuration.
+The template writes a non-listening placeholder configuration, enables the service without starting
+that placeholder, and leaves the hosts reachable by SSH. The provisioning playbook then installs the
+real HAProxy configuration and starts the service.
+
+## Configure HAProxy
+
+Run the HAProxy playbook after the bootstrap, control-plane, and worker stacks exist. It uses
+`lb_private_ips`, `bootstrap_private_ip`, `master_private_ips`, and `worker_private_ips` when those
+fixed addresses are set. An empty variable makes the playbook read the corresponding outputs from
+`cf_stack_lb`, `cf_stack_bootstrap`, `cf_stack_masters`, or each
+`<infrastructure_id>-worker-N` stack. Set `lb_ssh_private_key_file` to the private key for
+`lb_key_name`; `lb_ssh_user` defaults to `ec2-user`, and `lb_ssh_common_args` can carry SSH proxy
+arguments for a bastion.
+
+Configure bootstrap as an API and machine-config backend while the cluster bootstraps:
+
+```console
+cd playbooks
+ansible-playbook haproxy_config.yaml -e haproxy_bootstrap=present
+```
+
+After `wait-for bootstrap-complete` succeeds, remove bootstrap from both backend pools before
+deleting its stack:
+
+```console
+ansible-playbook haproxy_config.yaml -e haproxy_bootstrap=absent
+```
+
+The playbook makes no changes when `cf_load_balancer_mode: nlb`. It does not write a kubeconfig or
+use Systems Manager.
 
 ## Variables
 
