@@ -16,8 +16,24 @@ Two RHEL 9 EC2 instances run HAProxy for the API (6443), machine config service 
 (80 and 443). Both load-balancer addresses are published in the corresponding DNS A records; there
 is no virtual IP, keepalived, NLB, or EC2 API failover. Port 22623 on the HAProxy hosts accepts only
 the cluster's master and worker security groups.
-For `Publish: external`, public simulation can allocate one EIP to each host, while a rack normally
-uses private addresses reachable through its local gateway.
+For `Publish: external`, see "External publish on a rack" below.
+
+### External publish on a rack
+
+The local gateway is assumed to use direct VPC routing (DVR): on-premises networks reach the
+instances' private addresses, and the Outpost subnet prefixes are advertised over BGP. Customer-owned
+IP (CoIP) pools are not used. External publish (`api` and `*.apps` only, never `api-int` or 22623)
+then has two options; choose per deployment:
+
+| | `lb_external_address_mode: eip` | `lb_external_address_mode: none` |
+|---|---|---|
+| Address clients use | One regional Elastic IP per HAProxy host | The HAProxy private IPs, reached over DVR, optionally behind the customer's own NAT or firewall |
+| Path | Service link to the region's internet gateway | Local gateway and the customer network; stays local |
+| Service-link outage | External access stops | External access keeps working if the customer network does |
+| LB subnets | Routed to the internet gateway | Outpost private subnets |
+| Public DNS | Written by `install-test.sh` when the public zone exists | Printed; create it in the DNS the clients use |
+
+The commercial simulation can test only the `eip` path from the internet.
 
 The IngressController uses `HostNetwork` on workers instead of a `LoadBalancerService`. The image
 registry is configured with `managementState: Removed`; provide supported persistent registry
