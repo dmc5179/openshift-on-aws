@@ -66,6 +66,12 @@ echo "== bastion.sh create/teardown with a stub aws (offline)"
 "$here/bastion-offline.sh" || rc=1
 echo "== iso-readonly-check.sh read-only-only calls and account-ID masking (offline, stubbed aws/python)"
 "$here/iso-readonly-check-offline.sh" || rc=1
+echo "== Outposts template parameters and defaults (offline)"
+"$here/outposts-templates-offline.sh" || rc=1
+echo "== lb-haproxy.yaml HAProxy load balancer template (offline)"
+"$here/lb-haproxy-offline.sh" || rc=1
+echo "== platform none / LoadBalancerMode none parameter files and install-config (offline)"
+"$here/platform-none-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 # Scanned: the c2s templates plus the playbooks the CloudFormation path uses. A literal arn:aws: or
