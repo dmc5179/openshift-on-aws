@@ -19,7 +19,8 @@ haproxy_bootstrap: present
 lb_ssh_user: ec2-user
 lb_ssh_private_key_file: ''
 lb_ssh_common_args: ''
-lb_known_hosts_file: '{{ ignition_configs }}/lb_known_hosts'
+# Per-cluster known_hosts (removed with the ignition dir at teardown); same fallback as generate_ignition.
+lb_known_hosts_file: "{{ ignition_configs | default((mirror_base | default('/opt/openshift')) ~ '/cluster') }}/lb_known_hosts"
 
 haproxy_config_path: /etc/haproxy/haproxy.cfg
 haproxy_maxconn: 20000
