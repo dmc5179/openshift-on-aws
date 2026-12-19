@@ -21,12 +21,14 @@
   ansible.builtin.assert:
     that:
       - lb_private_ips | length in [0, 2]
+      - lb_external_address_mode in ['none', 'eip']
       - master_private_ips | length in [0, 3]
       - worker_private_ips | length in [0, worker_count | int]
       - (worker_count | int) > 0
     fail_msg: >-
       Fixed-IP lists must contain exactly two LB addresses, three master addresses, and worker_count
-      worker addresses when supplied. Leave a list empty to resolve it from CloudFormation.
+      worker addresses when supplied; lb_external_address_mode must be none or eip. Leave a list
+      empty to resolve it from CloudFormation.
 
 - name: Check settings needed for CloudFormation address lookup
   ansible.builtin.assert:
@@ -38,7 +40,8 @@
   when:
     - lb_private_ips | length == 0 or master_private_ips | length == 0 or
       worker_private_ips | length == 0 or
-      (haproxy_bootstrap == 'present' and bootstrap_private_ip | length == 0)
+      (haproxy_bootstrap == 'present' and bootstrap_private_ip | length == 0) or
+      lb_external_address_mode == 'eip'
 
 - name: Read the HAProxy load balancer stack
   amazon.aws.cloudformation_info:
@@ -46,7 +49,8 @@
     region: '{{ aws_region }}'
     validate_certs: '{{ aws_ssl_enabled }}'
   register: cf_haproxy_lb_stack
-  when: lb_private_ips | length == 0
+  when: lb_private_ips | length == 0 or lb_external_address_mode == 'eip'
+  tags: [aws_api]
 
 - name: Read the bootstrap stack
   amazon.aws.cloudformation_info:
@@ -97,6 +101,15 @@
       {{ master_private_ips if master_private_ips | length > 0
          else (cf_haproxy_master_outputs.PrivateIPs | default('')).split(',') }}
     haproxy_worker_ips: "{{ worker_private_ips if worker_private_ips | length > 0 else [] }}"
+    # EIP mode is the commercial-region simulation: connect to the public addresses while HAProxy
+    # continues to advertise and proxy the stack's private addresses inside the VPC.
+    haproxy_lb_connect_ips: >-
+      {{ [cf_haproxy_lb_outputs.Lb0PublicIp | default(''),
+          cf_haproxy_lb_outputs.Lb1PublicIp | default('')]
+         if lb_external_address_mode == 'eip'
+         else (lb_private_ips if lb_private_ips | length > 0
+               else [cf_haproxy_lb_outputs.Lb0PrivateIp | default(''),
+                     cf_haproxy_lb_outputs.Lb1PrivateIp | default('')]) }}
 
 - name: Collect worker addresses from stack outputs
   ansible.builtin.set_fact:
@@ -112,13 +125,15 @@
     that:
       - haproxy_lb_ips | length == 2
       - haproxy_lb_ips | select('equalto', '') | list | length == 0
+      - haproxy_lb_connect_ips | length == 2
+      - haproxy_lb_connect_ips | select('equalto', '') | list | length == 0
       - haproxy_master_ips | length == 3
       - haproxy_master_ips | select('equalto', '') | list | length == 0
       - haproxy_worker_ips | length == worker_count | int
       - haproxy_worker_ips | select('equalto', '') | list | length == 0
       - haproxy_bootstrap == 'absent' or haproxy_bootstrap_ip | length > 0
     fail_msg: >-
-      Could not resolve every required IP address. Need two HAProxy hosts, three masters,
+      Could not resolve every required IP address. Need two HAProxy private and connection addresses, three masters,
       worker_count workers, and a bootstrap address while haproxy_bootstrap=present.
       Check the fixed-IP variables or outputs of stacks {{ cf_stack_lb }}, {{ cf_stack_bootstrap }},
       {{ cf_stack_masters }}, and {{ cf_stack_worker_prefix }}-N.
@@ -139,6 +154,22 @@
          else ('stack ' ~ cf_stack_lb ~ ' output Lb' ~ address_index ~ 'PrivateIp') }}.
       Use four decimal octets from 0 through 255 with no whitespace or hostname.
   loop: '{{ haproxy_lb_ips }}'
+  loop_control:
+    index_var: address_index
+
+- name: Validate load balancer connection IPv4 addresses
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match(haproxy_ipv4_pattern)
+    fail_msg: >-
+      Invalid plain IPv4 connection address {{ item | to_json }} from
+      {{ ('stack ' ~ cf_stack_lb ~ ' output Lb' ~ address_index ~ 'PublicIp')
+         if lb_external_address_mode == 'eip'
+         else ('lb_private_ips[' ~ address_index ~ ']' if lb_private_ips | length > 0
+               else ('stack ' ~ cf_stack_lb ~ ' output Lb' ~ address_index ~ 'PrivateIp')) }}.
+      Use four decimal octets from 0 through 255 with no whitespace or hostname.
+  loop: '{{ haproxy_lb_connect_ips }}'
   loop_control:
     index_var: address_index
 
@@ -199,6 +230,6 @@
     haproxy_bootstrap_ip: '{{ haproxy_bootstrap_ip }}'
     haproxy_master_ips: '{{ haproxy_master_ips }}'
     haproxy_worker_ips: '{{ haproxy_worker_ips }}'
-  loop: '{{ haproxy_lb_ips }}'
+  loop: '{{ haproxy_lb_connect_ips }}'
   loop_control:
     index_var: lb_index

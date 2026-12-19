@@ -141,6 +141,19 @@ have "External none: API manual-DNS instruction" "$tmp/out-dry-none" \
 have "External none: apps manual-DNS instruction" "$tmp/out-dry-none" \
   "manual DNS required (the HAProxy stack has no public IP pair): create TTL 60 A record *.apps.dry-none.example.com"
 
+# The checked-in T13 example itself must remain a complete no-call input, including the explicit
+# ignition_configs path consumed by cloudformation_params.yml and haproxy_config.yaml.
+example=$repo/variants/outposts/t13-external-eip.vars.yml.example
+timeout 60 bash "$script" --vars "$example" --inventory "$tmp/inventory" \
+  --log-dir "$tmp/log-t13-example" --stop-after teardown > "$tmp/out-t13-example" 2>&1
+check "T13 example dry run exits 0" 0 "$?"
+got=$(sed -n 's/^== stage //p' "$tmp/out-t13-example")
+check "T13 example prints every stage" "$expected_stages" "$got"
+check "T13 example defines ignition_configs" '{{ mirror_base }}/{{ ocp_cluster_name }}' \
+  "$(yq -r '.ignition_configs' "$example")"
+have "T13 example reaches HAProxy present" "$tmp/out-t13-example" "haproxy_bootstrap=present"
+have "T13 example reaches HAProxy absent" "$tmp/out-t13-example" "haproxy_bootstrap=absent"
+
 # Compare the platform-aws dry-run transcript with main. Normalize only each script's repository
 # root; command ordering and every argument remain byte-for-byte compared.
 echo "== platform-aws dry-run output is unchanged from main"

@@ -99,6 +99,34 @@ Fixed node addressing uses `bootstrap_private_ip`, three `master_private_ips`, a
 `worker_private_ips` entry per worker. `cf_placement_group_name` places masters and workers in an
 existing spread placement group. `aws_root_volume_type` controls the node root volumes.
 
+For a VPC created by this flow, `lb_subnet_ids: []` is resolved after stack 01 exists. EIP mode
+selects 01's public subnets; other modes select its private subnets. A one-AZ VPC repeats its one
+selected subnet for both HAProxy hosts, which is valid with the two-instance spread placement group.
+`lb_private_ips` remains explicit: choose two usable, non-reserved addresses in those selected
+subnets. The preflight checks their subnet membership after stack 01 exists. With the T13 example's
+`10.0.0.0/16` VPC and 01's default `SubnetBits=12`, public subnet 1 is `10.0.0.0/20` (12 host bits), so the example
+uses `10.0.0.10` and `10.0.0.11`. Recalculate the addresses if the VPC or subnet sizing changes.
+
+EIP mode also verifies that each selected subnet's effective route table has an active
+`0.0.0.0/0` route to an Internet Gateway. HAProxy configuration connects to the stack's public EIPs
+in this mode, while private DNS and HAProxy backend traffic continue to use private addresses.
+
+RHEL 9 FIPS hosts accept RSA SSH authentication, not ED25519. The live preflight reads
+`lb_key_name` and fails unless the EC2 key pair exists with `key_type=rsa`; set
+`lb_ssh_private_key_file` to its matching private key.
+
+The ready-to-fill commercial one-AZ example is
+[`t13-external-eip.vars.yml.example`](t13-external-eip.vars.yml.example). It deliberately leaves
+bootstrap, master, and worker fixed-IP variables empty: 04-06 let EC2 select addresses, and
+`haproxy_config.yaml` reads them from stack outputs. It also defines `ignition_configs` explicitly,
+uses gp3 for RHCOS, enables FIPS, and leaves the platform-none image registry at its installer
+default `Removed` state. Run its full no-call transcript before approval:
+
+```console
+tests/install-test.sh --vars variants/outposts/t13-external-eip.vars.yml.example \
+  --inventory <inventory> --stop-after teardown
+```
+
 The mode variables are `ocp_platform: none`, `cf_load_balancer_mode: none`, and `cf_stack_lb` (which
 defaults to `<infrastructure_id>-lb`). `cf_load_balancer_mode: nlb` remains paired with
 `ocp_platform: aws`.

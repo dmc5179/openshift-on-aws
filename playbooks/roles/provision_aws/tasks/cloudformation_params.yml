@@ -164,8 +164,8 @@
         params: "{{ common | combine({
           'VpcId': cf_vpc.VpcId | default(''),
           'VpcCidr': vpc_cidr,
-          'Lb0Subnet': lb_subnet_ids[0] | default(''),
-          'Lb1Subnet': lb_subnet_ids[1] | default(''),
+          'Lb0Subnet': cf_lb_subnet_ids_effective[0] | default(''),
+          'Lb1Subnet': cf_lb_subnet_ids_effective[1] | default(''),
           'Lb0PrivateIp': lb_private_ips[0] | default(''),
           'Lb1PrivateIp': lb_private_ips[1] | default(''),
           'LbAmiId': lb_ami_id,

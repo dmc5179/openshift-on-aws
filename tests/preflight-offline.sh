@@ -327,6 +327,7 @@ lb_subnets='{"subnets":[{"id":"subnet-aa","cidr_block":"10.0.1.0/24"},{"id":"sub
 none_vars='"ocp_platform":"none","cf_load_balancer_mode":"none","lb_ami_id":"ami-0123456789abcdef0",
   "lb_key_name":"outposts-key","lb_subnet_ids":["subnet-aa","subnet-bb"],
   "lb_private_ips":["10.0.1.10","10.0.2.10"],"cf_lb_subnets":'"$lb_subnets"',
+  "cf_lb_key_info":{"keypairs":[{"key_name":"outposts-key","key_type":"rsa"}]},
   "bootstrap_private_ip":"10.0.3.10","master_private_ips":["10.0.4.10","10.0.5.10","10.0.6.10"],
   "worker_private_ips":["10.0.7.10","10.0.8.10","10.0.9.10"],"cf_placement_group_name":"t1-nodes"'
 stacks_none_pending=$(jq -c '.results += [{"cloudformation": {}}]' <<<"$stacks")
@@ -355,6 +356,47 @@ check "05 fixed master IP" 10.0.5.10 "$(param t1-masters Master1PrivateIp)"
 check "05 placement group" t1-nodes "$(param t1-masters PlacementGroupName)"
 check "06 fixed worker IP" 10.0.9.10 "$(param t1-worker-2 WorkerPrivateIp)"
 check "06 placement group" t1-nodes "$(param t1-worker-0 PlacementGroupName)"
+
+# T13: one-AZ 01 output. Empty lb_subnet_ids selects the public subnet for EIP mode and repeats it
+# for both HAProxy hosts; node stacks likewise wrap over the one private subnet. The public route is
+# checked from a deterministic fake route-table response.
+single_outputs='{"VpcId":"vpc-1","PrivateSubnetIds":"subnet-cc","PublicSubnetIds":"subnet-dd"}'
+stacks_none_single='{"results":[{"cloudformation":{"t1-vpc":{"stack_outputs":'"$single_outputs"'}}},
+  {"cloudformation":{"t1-security":{"stack_outputs":{"MasterSecurityGroupId":"sg-m","WorkerSecurityGroupId":"sg-w"}}}},
+  {"cloudformation":{"t1-lb":{"stack_outputs":{"LbSecurityGroupId":"sg-0lb00000000000001"}}}}]}'
+single_vpc_stack='{"cloudformation":{"t1-vpc":{"stack_outputs":'"$single_outputs"'}}}'
+single_lb_subnets='{"subnets":[{"id":"subnet-dd","cidr_block":"10.0.0.0/28"}]}'
+igw_routes='{"route_tables":[{"associations":[{"subnet_id":"subnet-dd","main":false}],
+  "routes":[{"destination_cidr_block":"0.0.0.0/0","gateway_id":"igw-0123456789abcdef0","state":"active"}]}]}'
+single_none_vars='"ocp_platform":"none","cf_load_balancer_mode":"none","cf_az_count":1,
+  "lb_ami_id":"ami-0a03e7bc6e904d3eb","lb_key_name":"outposts-key","lb_subnet_ids":[],
+  "lb_private_ips":["10.0.0.10","10.0.0.11"],"lb_external_address_mode":"eip",
+  "cf_lb_vpc_stack":'"$single_vpc_stack"',"cf_lb_subnets":'"$single_lb_subnets"',
+  "cf_lb_route_tables":'"$igw_routes"',
+  "cf_lb_key_info":{"keypairs":[{"key_name":"outposts-key","key_type":"rsa"}]}'
+run "none mode one-AZ managed VPC defaults" ok "$(base "$(azs a)" "$(offers "$(all_offers a)")" \
+  "$stacks_none_single" "$single_none_vars")"
+check "one-AZ EIP LB0 uses 01 public subnet" subnet-dd "$(param t1-lb Lb0Subnet)"
+check "one-AZ EIP LB1 reuses 01 public subnet" subnet-dd "$(param t1-lb Lb1Subnet)"
+check "one-AZ master subnets reuse 01 private subnet" subnet-cc \
+  "$(for key in Master0Subnet Master1Subnet Master2Subnet; do param t1-masters "$key"; done | sort -u)"
+check "one-AZ worker subnets reuse 01 private subnet" subnet-cc \
+  "$(for file in "$work"/params/t1-worker-*.json; do jq -r '.[] | select(.ParameterKey == "Subnet") | .ParameterValue' "$file"; done | sort -u)"
+
+bad_routes='{"route_tables":[{"associations":[{"subnet_id":"subnet-dd","main":false}],
+  "routes":[{"destination_cidr_block":"0.0.0.0/0","nat_gateway_id":"nat-0123456789abcdef0","state":"active"}]}]}'
+run "none mode EIP subnet needs an Internet Gateway route" fail \
+  "$(base "$(azs a)" "$(offers "$(all_offers a)")" "$stacks_none_single" \
+    "$single_none_vars,\"cf_lb_route_tables\":$bad_routes")" \
+  "Fail when EIP load balancer subnets have no Internet Gateway route"
+check "EIP route error names the subnet" yes \
+  "$(grep -q 'Missing that route: subnet-dd' <<<"$last_out" && echo yes || echo no)"
+
+run "none mode rejects an ED25519 HAProxy key" fail \
+  "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks_none" \
+    "$none_vars,\"cf_lb_key_info\":{\"keypairs\":[{\"key_name\":\"outposts-key\",\"key_type\":\"ed25519\"}]}")" \
+  "Require an RSA key pair for the FIPS HAProxy hosts"
+check "FIPS key error requires RSA" yes "$(grep -q 'must name an RSA EC2 key pair' <<<"$last_out" && echo yes || echo no)"
 
 run "none mode with existing security groups" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
   "$stacks_none" "$none_vars,$sgvars,\"cf_byo_sgs\":$(sgpair vpc-1 "$full_master" "$full_worker")")"

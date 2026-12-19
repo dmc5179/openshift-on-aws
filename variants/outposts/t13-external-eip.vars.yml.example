@@ -1,0 +1,74 @@
+---
+# T13 commercial-region simulation of one Outposts AZ. This creates stack 01; replace every
+# angle-bracket placeholder before a live run. No credential or pull-secret content belongs here.
+platform: none
+ocp_platform: none
+cf_load_balancer_mode: none
+aws_region: us-east-2
+aws_ssl_enabled: true
+
+ocp_cluster_name: t13eip
+ocp_base_domain: <base-domain>
+ocp_cluster_publish: External
+infrastructure_id: t13eip-<suffix>
+master_count: 3
+worker_count: 2
+ocp_sdn: OVNKubernetes
+fips_enabled: true
+
+# Installer inputs and per-run working paths.
+openshift_install: openshift-install
+mirror_base: /tmp/t13-eip-work
+ignition_configs: "{{ mirror_base }}/{{ ocp_cluster_name }}"
+cf_params_dir: /tmp/t13-eip-cf-params
+cf_bootstrap_ignition_location: s3://<globally-unique-ignition-bucket>/bootstrap.ign
+pull_secret: <pull-secret-file>
+ssh_key_file: <rsa-private-key-file>
+private_registry: false
+combine: false
+stage_ignition: false
+region_ca: ''
+additional_cas: ''
+
+# Stack 01: one AZ, one shared NAT gateway for the connected commercial simulation. External
+# publish creates its public subnet and Internet Gateway. Platform none needs no ELB endpoint.
+cf_existing_vpc: false
+vpc_cidr: 10.0.0.0/16
+cf_az_count: 1
+cf_egress_mode: nat-shared
+cf_create_elb_endpoint: false
+cf_create_sts_endpoint: false
+
+# The RHEL 9.9 FIPS HAProxy AMI accepts RSA SSH keys only. The preflight confirms that lb_key_name
+# exists and has key_type=rsa. The private file must match that EC2 key pair.
+lb_ami_id: ami-0a03e7bc6e904d3eb
+lb_instance_type: m6i.large
+lb_key_name: <rsa-ec2-key-pair-name>
+lb_ssh_private_key_file: <rsa-private-key-file>
+lb_external_address_mode: eip
+lb_create_placement_group: true
+
+# Empty means: after stack 01 exists, select its public subnet for EIP mode. In a one-AZ VPC both
+# HAProxy hosts deliberately use that subnet; their spread placement group still spreads by host.
+lb_subnet_ids: []
+# With VpcCidr 10.0.0.0/16 and 01's default SubnetBits=12, public subnet 1 is 10.0.0.0/20 (12 host bits).
+# These are two usable, non-reserved addresses in it. Recalculate them if either setting changes.
+lb_private_ips:
+- 10.0.0.10
+- 10.0.0.11
+
+# Replace the documentation-only client addresses with the helper/admin and client CIDRs.
+ssh_allowed_cidr: 192.0.2.10/32
+external_api_allowed_cidr: 192.0.2.10/32
+external_ingress_allowed_cidr: 192.0.2.0/24
+internal_client_cidr: ''
+
+# Region/account-specific RHCOS AMI. Empty fixed node lists let EC2 choose valid addresses in 01's
+# single private subnet; haproxy_config.yaml resolves the resulting 04-06 stack outputs.
+rhcos_ami_id: <rhcos-ami-id>
+aws_root_volume_type: gp3
+bootstrap_private_ip: ''
+master_private_ips: []
+worker_private_ips: []
+cf_placement_group_name: ''
+

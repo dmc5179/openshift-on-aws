@@ -10,6 +10,7 @@ aws_region: ''
 aws_ssl_enabled: true
 
 lb_private_ips: []
+lb_external_address_mode: none
 bootstrap_private_ip: ''
 master_private_ips: []
 worker_private_ips: []
