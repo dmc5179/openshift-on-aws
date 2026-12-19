@@ -1,12 +1,51 @@
 ---
-# AWS Outposts racks (planned; not usable yet). Variables that exist today and that an Outposts
-# install will need. The load balancer, OutpostArn and ingress settings are still to be added.
-aws_region: us-east-1                  # the Outpost's parent region
-rhcos_ami_id: ami-xxxxxxxxxxxxxxxxx    # required
-aws_root_volume_type: gp2              # Outposts has no gp3
-cf_az_count: 1                         # an Outpost is tied to one availability zone
-cf_existing_vpc: true                  # the Outpost subnet already exists; no 01 stack
-vpc_id: vpc-xxxxxxxxxxxxxxxxx
-private_subnet_ids: ['subnet-xxxxxxxxxxxxxxxxx']   # the subnet on the Outpost
-public_subnet_ids: []
+# AWS Outposts rack, platform-none example. Replace every placeholder for the target environment.
+aws_region: <outpost-parent-region>
+ocp_platform: none
+cf_load_balancer_mode: none
+cf_stack_lb: <infra-id>-lb
 ocp_cluster_publish: Internal
+
+# Outpost VPC and local-gateway routing.
+aws_outpost_arn: <outpost-arn>
+aws_availability_zone: <outpost-parent-availability-zone>
+aws_local_gateway_id: <local-gateway-id>
+aws_local_gateway_route_table_id: <local-gateway-route-table-id>
+aws_onprem_cidrs:
+- <on-premises-cidr-1>
+- <on-premises-cidr-2>
+vpc_id: <vpc-id>
+vpc_cidr: <vpc-cidr>
+private_subnet_ids:
+- <outpost-subnet-id>
+public_subnet_ids: []
+
+# One RHEL 9 AMI, two HAProxy hosts, and their fixed addresses.
+lb_ami_id: <rhel-9-haproxy-ami-id>
+lb_instance_type: <outpost-lb-instance-type>
+lb_key_name: <ec2-key-pair-name>
+lb_subnet_ids:
+- <lb-0-subnet-id>
+- <lb-1-subnet-id>
+lb_private_ips:
+- <lb-0-private-ip>
+- <lb-1-private-ip>
+lb_external_address_mode: none
+external_api_allowed_cidr: <external-api-client-cidr>
+external_ingress_allowed_cidr: <external-ingress-client-cidr>
+internal_client_cidr: <internal-client-cidr>
+lb_create_placement_group: true
+
+# RHCOS nodes and fixed private addresses.
+rhcos_ami_id: <rhcos-ami-id>
+bootstrap_private_ip: <bootstrap-private-ip>
+master_private_ips:
+- <master-0-private-ip>
+- <master-1-private-ip>
+- <master-2-private-ip>
+worker_private_ips:
+- <worker-0-private-ip>
+- <worker-1-private-ip>
+- <worker-2-private-ip>
+cf_placement_group_name: <node-spread-placement-group-name>
+aws_root_volume_type: gp3

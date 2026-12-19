@@ -1,0 +1,503 @@
+AWSTemplateFormatVersion: 2010-09-09
+Description: Two RHEL HAProxy hosts for an OpenShift platform-none cluster
+
+Parameters:
+  InfrastructureName:
+    AllowedPattern: ^([a-z][a-z0-9\-]{0,26})$
+    MaxLength: 27
+    MinLength: 1
+    ConstraintDescription: >-
+      Infrastructure name must be lower-case letters, digits and hyphens, start with a letter, and have a maximum of 27 characters.
+    Description: A short, unique cluster ID used to name and tag the load balancer resources.
+    Type: String
+
+  VpcId:
+    Description: The VPC-scoped resources will belong to this VPC.
+    Type: AWS::EC2::VPC::Id
+
+  VpcCidr:
+    AllowedPattern: >-
+      ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32.
+    Description: CIDR block of the VPC; allowed to reach all HAProxy listeners.
+    Type: String
+
+  Lb0Subnet:
+    Description: Subnet for the first HAProxy host.
+    Type: AWS::EC2::Subnet::Id
+
+  Lb1Subnet:
+    Description: Subnet for the second HAProxy host.
+    Type: AWS::EC2::Subnet::Id
+
+  Lb0PrivateIp:
+    Description: Fixed private IPv4 address for the first HAProxy host.
+    Type: String
+
+  Lb1PrivateIp:
+    Description: Fixed private IPv4 address for the second HAProxy host.
+    Type: String
+
+  LbAmiId:
+    Description: RHEL 9 AMI with HAProxy installed, or with access to RHUI or another package repository.
+    Type: AWS::EC2::Image::Id
+
+  LbInstanceType:
+    AllowedPattern: ^[a-z][a-z0-9-]*\.[a-z0-9]+$
+    ConstraintDescription: An EC2 instance type such as m6i.large.
+    Default: m6i.large
+    Type: String
+
+  LbKeyName:
+    Description: EC2 key pair used by Ansible to configure the HAProxy hosts.
+    Type: AWS::EC2::KeyPair::KeyName
+
+  LbRootVolumeType:
+    AllowedValues:
+    - "gp3"
+    - "gp2"
+    Description: EBS volume type for each HAProxy host root disk.
+    Default: "gp3"
+    Type: String
+
+  MetadataHttpTokens:
+    AllowedValues:
+    - "optional"
+    - "required"
+    Description: Instance metadata service token setting; "required" allows only IMDSv2.
+    Default: "optional"
+    Type: String
+
+  SshAllowedCidr:
+    AllowedPattern: >-
+      ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32.
+    Description: CIDR block allowed to SSH to the HAProxy hosts; set it to the VPC or Ansible helper network.
+    Default: 10.0.0.0/16
+    Type: String
+
+  InternalClientCidr:
+    AllowedPattern: >-
+      ^$|^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32, or empty.
+    Description: Additional on-premises CIDR allowed to reach 6443, 80 and 443; leave empty if unused.
+    Default: ""
+    Type: String
+
+  Publish:
+    AllowedValues:
+    - "internal"
+    - "external"
+    Description: Must match publish in install-config.yaml (lower case here).
+    Default: "internal"
+    Type: String
+
+  ExternalApiAllowedCidr:
+    AllowedPattern: >-
+      ^$|^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32, or empty.
+    Description: Client CIDR allowed to reach external API port 6443 when Publish is "external".
+    Default: ""
+    Type: String
+
+  ExternalIngressAllowedCidr:
+    AllowedPattern: >-
+      ^$|^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32, or empty.
+    Description: Client CIDR allowed to reach external ingress ports 80 and 443 when Publish is "external".
+    Default: ""
+    Type: String
+
+  ExternalAddressMode:
+    AllowedValues:
+    - "none"
+    - "eip"
+    Description: Allocate one Elastic IP per HAProxy host when set to "eip".
+    Default: "none"
+    Type: String
+
+  CreatePlacementGroup:
+    AllowedValues:
+    - "yes"
+    - "no"
+    Description: Create a spread placement group for the two HAProxy hosts.
+    Default: "yes"
+    Type: String
+
+Rules:
+  ExternalNeedsAllowedCidrs:
+    RuleCondition: !Equals ['external', !Ref Publish]
+    Assertions:
+    - Assert: !Not [!Equals ['', !Ref ExternalApiAllowedCidr]]
+      AssertDescription: Publish "external" needs ExternalApiAllowedCidr.
+    - Assert: !Not [!Equals ['', !Ref ExternalIngressAllowedCidr]]
+      AssertDescription: Publish "external" needs ExternalIngressAllowedCidr.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+    - Label:
+        default: "Cluster Information"
+      Parameters:
+      - InfrastructureName
+    - Label:
+        default: "Host Information"
+      Parameters:
+      - LbAmiId
+      - LbInstanceType
+      - LbKeyName
+      - LbRootVolumeType
+      - MetadataHttpTokens
+      - CreatePlacementGroup
+    - Label:
+        default: "Network Configuration"
+      Parameters:
+      - VpcId
+      - VpcCidr
+      - Lb0Subnet
+      - Lb1Subnet
+      - Lb0PrivateIp
+      - Lb1PrivateIp
+      - SshAllowedCidr
+      - InternalClientCidr
+      - Publish
+      - ExternalApiAllowedCidr
+      - ExternalIngressAllowedCidr
+      - ExternalAddressMode
+
+Conditions:
+  HasInternalClient: !Not [!Equals ['', !Ref InternalClientCidr]]
+  DoExternal: !Equals ['external', !Ref Publish]
+  UseEips: !Equals ['eip', !Ref ExternalAddressMode]
+  UsePlacementGroup: !Equals ['yes', !Ref CreatePlacementGroup]
+
+Resources:
+  LbLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: !Ref MetadataHttpTokens
+          HttpPutResponseHopLimit: 2
+
+  LbPlacementGroup:
+    Condition: UsePlacementGroup
+    Type: AWS::EC2::PlacementGroup
+    Properties:
+      SpreadLevel: host
+      Strategy: spread
+      Tags:
+      - Key: Name
+        Value: !Join ["-", [!Ref InfrastructureName, "lb"]]
+      - Key: !Ref InfrastructureName
+        Value: owned
+
+  LbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Join ["-", [!Ref InfrastructureName, "lb", "sg"]]
+      GroupDescription: HAProxy load balancer security group
+      SecurityGroupIngress:
+      - Description: SSH from the Ansible helper network
+        IpProtocol: tcp
+        FromPort: 22
+        ToPort: 22
+        CidrIp: !Ref SshAllowedCidr
+      - Description: API from the VPC
+        IpProtocol: tcp
+        FromPort: 6443
+        ToPort: 6443
+        CidrIp: !Ref VpcCidr
+      - Description: Machine config service from the VPC
+        IpProtocol: tcp
+        FromPort: 22623
+        ToPort: 22623
+        CidrIp: !Ref VpcCidr
+      - Description: HTTP ingress from the VPC
+        IpProtocol: tcp
+        FromPort: 80
+        ToPort: 80
+        CidrIp: !Ref VpcCidr
+      - Description: HTTPS ingress from the VPC
+        IpProtocol: tcp
+        FromPort: 443
+        ToPort: 443
+        CidrIp: !Ref VpcCidr
+      VpcId: !Ref VpcId
+      Tags:
+      - Key: Name
+        Value: !Join ["-", [!Ref InfrastructureName, "lb", "sg"]]
+      - Key: !Ref InfrastructureName
+        Value: owned
+
+  LbIngressInternalApi:
+    Condition: HasInternalClient
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      Description: API from the additional internal client network
+      IpProtocol: tcp
+      FromPort: 6443
+      ToPort: 6443
+      CidrIp: !Ref InternalClientCidr
+
+  LbIngressInternalHttp:
+    Condition: HasInternalClient
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      Description: HTTP ingress from the additional internal client network
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      CidrIp: !Ref InternalClientCidr
+
+  LbIngressInternalHttps:
+    Condition: HasInternalClient
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      Description: HTTPS ingress from the additional internal client network
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: !Ref InternalClientCidr
+
+  LbIngressExternalApi:
+    Condition: DoExternal
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      Description: API from the external client network
+      IpProtocol: tcp
+      FromPort: 6443
+      ToPort: 6443
+      CidrIp: !Ref ExternalApiAllowedCidr
+
+  LbIngressExternalHttp:
+    Condition: DoExternal
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      Description: HTTP ingress from the external client network
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+      CidrIp: !Ref ExternalIngressAllowedCidr
+
+  LbIngressExternalHttps:
+    Condition: DoExternal
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt LbSecurityGroup.GroupId
+      Description: HTTPS ingress from the external client network
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+      CidrIp: !Ref ExternalIngressAllowedCidr
+
+  Lb0Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LbLaunchTemplate
+        Version: !GetAtt LbLaunchTemplate.LatestVersionNumber
+      ImageId: !Ref LbAmiId
+      BlockDeviceMappings:
+      - DeviceName: /dev/sda1
+        Ebs:
+          DeleteOnTermination: true
+          Encrypted: true
+          VolumeSize: 30
+          VolumeType: !Ref LbRootVolumeType
+      InstanceType: !Ref LbInstanceType
+      KeyName: !Ref LbKeyName
+      NetworkInterfaces:
+      - AssociatePublicIpAddress: "false"
+        DeleteOnTermination: true
+        DeviceIndex: "0"
+        GroupSet:
+        - !Ref LbSecurityGroup
+        PrivateIpAddress: !Ref Lb0PrivateIp
+        SubnetId: !Ref Lb0Subnet
+      PlacementGroupName: !If [UsePlacementGroup, !Ref LbPlacementGroup, !Ref AWS::NoValue]
+      Tags:
+      - Key: Name
+        Value: !Join ["-", [!Ref InfrastructureName, "lb", "0"]]
+      - Key: !Ref InfrastructureName
+        Value: owned
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -uo pipefail
+          exec > >(tee /var/log/lb-user-data.log | logger -t lb-user-data -s 2>/dev/console) 2>&1
+
+          rpm -q haproxy || dnf -y install haproxy || \
+            echo "ERROR: HAProxy is not installed and no package repository is reachable; leaving the host available for SSH configuration."
+
+          if rpm -q haproxy >/dev/null 2>&1; then
+            setsebool -P haproxy_connect_any 1 || echo "WARNING: could not set the HAProxy SELinux boolean."
+            if systemctl is-active --quiet firewalld; then
+              for port in 6443 22623 80 443; do
+                firewall-cmd --permanent --add-port="${port}/tcp"
+              done
+              firewall-cmd --reload
+            fi
+            cat > /etc/haproxy/haproxy.cfg <<'HAPROXY'
+          global
+              log /dev/log local0
+              user haproxy
+              group haproxy
+              daemon
+
+          defaults
+              log global
+              mode tcp
+              timeout connect 10s
+              timeout client 30s
+              timeout server 30s
+          HAPROXY
+            systemctl enable --now haproxy
+          fi
+
+  Lb1Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LbLaunchTemplate
+        Version: !GetAtt LbLaunchTemplate.LatestVersionNumber
+      ImageId: !Ref LbAmiId
+      BlockDeviceMappings:
+      - DeviceName: /dev/sda1
+        Ebs:
+          DeleteOnTermination: true
+          Encrypted: true
+          VolumeSize: 30
+          VolumeType: !Ref LbRootVolumeType
+      InstanceType: !Ref LbInstanceType
+      KeyName: !Ref LbKeyName
+      NetworkInterfaces:
+      - AssociatePublicIpAddress: "false"
+        DeleteOnTermination: true
+        DeviceIndex: "0"
+        GroupSet:
+        - !Ref LbSecurityGroup
+        PrivateIpAddress: !Ref Lb1PrivateIp
+        SubnetId: !Ref Lb1Subnet
+      PlacementGroupName: !If [UsePlacementGroup, !Ref LbPlacementGroup, !Ref AWS::NoValue]
+      Tags:
+      - Key: Name
+        Value: !Join ["-", [!Ref InfrastructureName, "lb", "1"]]
+      - Key: !Ref InfrastructureName
+        Value: owned
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -uo pipefail
+          exec > >(tee /var/log/lb-user-data.log | logger -t lb-user-data -s 2>/dev/console) 2>&1
+
+          rpm -q haproxy || dnf -y install haproxy || \
+            echo "ERROR: HAProxy is not installed and no package repository is reachable; leaving the host available for SSH configuration."
+
+          if rpm -q haproxy >/dev/null 2>&1; then
+            setsebool -P haproxy_connect_any 1 || echo "WARNING: could not set the HAProxy SELinux boolean."
+            if systemctl is-active --quiet firewalld; then
+              for port in 6443 22623 80 443; do
+                firewall-cmd --permanent --add-port="${port}/tcp"
+              done
+              firewall-cmd --reload
+            fi
+            cat > /etc/haproxy/haproxy.cfg <<'HAPROXY'
+          global
+              log /dev/log local0
+              user haproxy
+              group haproxy
+              daemon
+
+          defaults
+              log global
+              mode tcp
+              timeout connect 10s
+              timeout client 30s
+              timeout server 30s
+          HAPROXY
+            systemctl enable --now haproxy
+          fi
+
+  Lb0Eip:
+    Condition: UseEips
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Lb0Instance
+      Tags:
+      - Key: Name
+        Value: !Join ["-", [!Ref InfrastructureName, "lb", "0"]]
+      - Key: !Ref InfrastructureName
+        Value: owned
+
+  Lb1Eip:
+    Condition: UseEips
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Lb1Instance
+      Tags:
+      - Key: Name
+        Value: !Join ["-", [!Ref InfrastructureName, "lb", "1"]]
+      - Key: !Ref InfrastructureName
+        Value: owned
+
+Outputs:
+  LbSecurityGroupId:
+    Description: Security group ID shared by both HAProxy hosts.
+    Value: !GetAtt LbSecurityGroup.GroupId
+  Lb0PrivateIp:
+    Description: Fixed private IP address of the first HAProxy host.
+    Value: !Ref Lb0PrivateIp
+  Lb1PrivateIp:
+    Description: Fixed private IP address of the second HAProxy host.
+    Value: !Ref Lb1PrivateIp
+  Lb0PublicIp:
+    Description: Elastic IP address of the first HAProxy host, or empty when ExternalAddressMode is "none".
+    Value: !If [UseEips, !GetAtt Lb0Eip.PublicIp, ""]
+  Lb1PublicIp:
+    Description: Elastic IP address of the second HAProxy host, or empty when ExternalAddressMode is "none".
+    Value: !If [UseEips, !GetAtt Lb1Eip.PublicIp, ""]
+  Lb0InstanceId:
+    Description: Instance ID of the first HAProxy host.
+    Value: !Ref Lb0Instance
+  Lb1InstanceId:
+    Description: Instance ID of the second HAProxy host.
+    Value: !Ref Lb1Instance

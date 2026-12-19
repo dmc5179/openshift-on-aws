@@ -1,38 +1,69 @@
-# Variant: AWS Outposts racks (planned)
+# Variant: AWS Outposts racks
 
-Goal: a user-provisioned OpenShift cluster that runs entirely on second-generation AWS Outposts racks:
-control plane, compute and the cluster's load balancing on the Outpost.
+This variant is a user-provisioned OpenShift 4.22 cluster that runs the control plane, compute and
+cluster load balancing on an AWS Outposts rack. It uses `platform: none`; the installer does not own
+AWS infrastructure, and the templates do not add `kubernetes.io/cluster/<infra>` ownership tags.
 
-## Support position (OpenShift 4.22 documentation)
+## Support position
 
-- IPI with compute on Outposts was a Technology Preview in 4.14 and was removed in 4.15.
-- The documented method since 4.15 is to install a cluster into an existing VPC in the region and then
-  add compute machines on the Outpost with a compute machine set ("Extending an AWS VPC cluster into an
-  AWS Outpost").
-- A whole cluster on an Outpost is not documented. Confirm the support position with Red Hat before
-  relying on it.
+Red Hat documents extending an existing regional AWS VPC cluster with compute machines on an
+Outpost. A whole cluster on an Outpost is not a documented topology. Obtain a Red Hat support
+exception before relying on this design in production.
 
-## Documented Outposts limits that shape this design
+## Design
 
-- AWS Outposts has no Network Load Balancer or Classic Load Balancer; only Application Load Balancers
-  (through the AWS Load Balancer Operator). The API (6443) and machine config server (22623) need TCP
-  pass-through, so they need a load balancer that runs on the rack (for example HAProxy and keepalived
-  on EC2 instances), and the default ingress cannot publish a `LoadBalancer` service.
-- No EBS gp3 on Outposts: node volumes and the default storage class must use gp2.
-- An Outpost is tied to one availability zone and uses a dedicated subnet, so there is no multi-AZ
-  spread; failure domains are racks.
-- The cluster network MTU may need to be lowered for Outpost subnets.
+Two RHEL 9 EC2 instances run HAProxy for the API (6443), machine config service (22623), and ingress
+(80 and 443). Both load-balancer addresses are published in the corresponding DNS A records; there
+is no virtual IP, keepalived, NLB, or EC2 API failover. Port 22623 is reachable only from the VPC.
+For `Publish: external`, public simulation can allocate one EIP to each host, while a rack normally
+uses private addresses reachable through its local gateway.
 
-## Expected changes (not implemented yet)
+The IngressController uses `HostNetwork` on workers instead of a `LoadBalancerService`. The image
+registry is configured with `managementState: Removed`; provide supported persistent registry
+storage before enabling it. Use gp3 EBS volumes on second-generation racks and gp2 on first-generation
+racks. Instance types must be present in the rack's capacity pool.
 
-| Area | Change |
-|---|---|
-| `01_vpc.yaml` | Optional `OutpostArn` on the subnets; local gateway route table association for on-premises access |
-| `02_cluster_infra.yaml` | A load balancer mode that skips the NLBs; Route 53 records point at the on-rack load balancer |
-| New `lb-haproxy.yaml` | On-rack API, machine config and ingress load balancer (usable by any target without NLBs) |
-| `04`–`06` | `aws_root_volume_type: gp2` (the variable already exists); instance types limited to what the rack has |
-| `generate_ignition` | Ingress `endpointPublishingStrategy` other than `LoadBalancerService`; MTU; `gp2-csi` default storage class |
-| Operations | Behaviour when the service link to the region is down: AWS APIs (EC2, Route 53, S3, IAM, STS) become unreachable while workloads keep running |
+The stack order for this mode is:
 
-Second-generation rack specifics (instance families, local gateway routing modes, capacity) are AWS
-documentation and still need to be checked.
+1. `01_vpc.yaml`
+2. `lb-haproxy.yaml`
+3. `03_cluster_security.yaml`
+4. `04_cluster_bootstrap.yaml`, `05_cluster_master_nodes.yaml`, and `06_cluster_worker_node.yaml`
+
+`02_cluster_infra.yaml` is not created. Its NLB path remains the default for `platform: aws`.
+
+## Load balancer AMI
+
+`lb_ami_id` is one required AMI input, not an AMI list or region map. Use a RHEL 9 AMI with HAProxy
+preinstalled, for example one built with RHEL image builder. An AMI without HAProxy is usable only
+when it can reach RHUI or another package repository during first boot. On a disconnected rack,
+preinstall HAProxy. For a FIPS cluster, use a FIPS-enabled RHEL 9 AMI.
+
+The template writes a non-listening placeholder configuration and leaves the hosts reachable by SSH.
+The provisioning playbook then installs the real HAProxy configuration.
+
+## Variables
+
+Start with [`vars.yml.example`](vars.yml.example). The Outposts and local-gateway inputs are
+`aws_outpost_arn`, `aws_availability_zone`, `aws_local_gateway_id`,
+`aws_local_gateway_route_table_id`, and up to three entries in `aws_onprem_cidrs`. The load-balancer
+inputs are `lb_ami_id`, `lb_instance_type`, `lb_key_name`, two `lb_subnet_ids`, two
+`lb_private_ips`, `lb_external_address_mode`, `external_ingress_allowed_cidr`,
+`internal_client_cidr`, and `lb_create_placement_group`. Set `external_api_allowed_cidr` when using
+external publish.
+
+Fixed node addressing uses `bootstrap_private_ip`, three `master_private_ips`, and one
+`worker_private_ips` entry per worker. `cf_placement_group_name` places masters and workers in an
+existing spread placement group. `aws_root_volume_type` controls the node root volumes.
+
+The mode variables are `ocp_platform: none`, `cf_load_balancer_mode: none`, and `cf_stack_lb` (which
+defaults to `<infrastructure_id>-lb`). `cf_load_balancer_mode: nlb` remains paired with
+`ocp_platform: aws`.
+
+## What can be simulated
+
+A commercial-region VPC can exercise the platform-none manifests, fixed private addresses, HAProxy
+hosts, EIPs, security rules, DNS records, and the complete stack/playbook flow. It cannot reproduce
+Outpost placement, local-gateway route-table association, rack capacity and failure domains, service
+link loss, or the storage and instance offerings of a specific rack. Those checks require an actual
+first- or second-generation rack.
