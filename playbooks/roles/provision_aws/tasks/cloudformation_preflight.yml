@@ -48,8 +48,7 @@
     that:
       - lb_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
       - lb_key_name | length > 0
-      - lb_subnet_ids | length == 2
-      - lb_subnet_ids | select('match', '^subnet-[0-9a-f]+$') | list | length == 2
+      - lb_subnet_ids | length in [0, 2]
       - lb_private_ips | length == 2
       - lb_external_address_mode in ['none', 'eip']
       - lb_external_address_mode != 'eip' or ocp_cluster_publish == 'External'
@@ -61,19 +60,102 @@
       - master_private_ips | length in [0, 3]
       - worker_private_ips | length in [0, worker_count | int]
     fail_msg: >-
-      platform none needs lb_ami_id, lb_key_name, exactly two lb_subnet_ids and lb_private_ips,
+      platform none needs lb_ami_id, lb_key_name, exactly two lb_private_ips, and either two
+      lb_subnet_ids or an empty list so they can be selected from the VPC;
       lb_external_address_mode none or eip (eip requires External publish); VPC, SSH and internal-client
       CIDRs narrower than 0.0.0.0/0; both existing security group IDs when 03 is skipped; and either no
       fixed node IPs or three master IPs and one worker IP per worker.
   when: cf_load_balancer_mode == 'none'
 
+# install-test runs this role once before 01 exists and again after it exists. An empty lb_subnet_ids
+# therefore has to remain pending on the first pass, then resolve from 01's outputs on the second.
+- name: Read the managed VPC stack for platform-none load balancer defaults
+  amazon.aws.cloudformation_info:
+    stack_name: '{{ cf_stack_vpc }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  register: cf_lb_vpc_stack
+  when:
+    - cf_load_balancer_mode == 'none'
+    - not cf_existing_vpc | bool
+    - lb_subnet_ids | length == 0
+  tags: [aws_api]
+
+- name: Collect the managed VPC outputs for load balancer defaults
+  ansible.builtin.set_fact:
+    cf_lb_vpc_outputs: >-
+      {{ (cf_lb_vpc_stack.cloudformation | default({})).get(cf_stack_vpc, {}).get('stack_outputs', {}) }}
+  when: cf_load_balancer_mode == 'none'
+
+- name: Choose the platform-none load balancer subnet candidates
+  vars:
+    managed_subnets: >-
+      {{ ((cf_lb_vpc_outputs.PublicSubnetIds | default('')).split(',')
+          if lb_external_address_mode == 'eip'
+          else (cf_lb_vpc_outputs.PrivateSubnetIds | default('')).split(','))
+         | reject('equalto', '') | list }}
+  ansible.builtin.set_fact:
+    cf_lb_subnet_candidates: >-
+      {{ lb_subnet_ids if lb_subnet_ids | length > 0
+         else ((public_subnet_ids | default([])) if lb_external_address_mode == 'eip'
+               else private_subnet_ids) if cf_existing_vpc | bool
+         else managed_subnets }}
+  when: cf_load_balancer_mode == 'none'
+
+- name: Resolve the platform-none load balancer network
+  ansible.builtin.set_fact:
+    # A spread placement group permits two instances in one AZ. Repeat subnet 0 for a one-AZ VPC.
+    cf_lb_subnet_ids_effective: >-
+      {{ [cf_lb_subnet_candidates[0],
+          cf_lb_subnet_candidates[1] if cf_lb_subnet_candidates | length > 1
+          else cf_lb_subnet_candidates[0]]
+         if cf_lb_subnet_candidates | length > 0 else [] }}
+    cf_lb_vpc_id_effective: >-
+      {{ vpc_id if cf_existing_vpc | bool else cf_lb_vpc_outputs.VpcId | default('') }}
+  when: cf_load_balancer_mode == 'none'
+
+- name: Check the resolved platform-none load balancer subnets
+  ansible.builtin.assert:
+    that:
+      - cf_lb_subnet_ids_effective | length == 2 or
+        (not cf_existing_vpc | bool and cf_lb_vpc_id_effective | length == 0)
+      - cf_lb_subnet_ids_effective | select('match', '^subnet-[0-9a-f]+$') | list | length ==
+        cf_lb_subnet_ids_effective | length
+    fail_msg: >-
+      platform none could not select two load-balancer subnets. Set lb_subnet_ids to two subnet IDs,
+      or leave it empty: after stack {{ cf_stack_vpc }} exists, eip mode uses its public subnets and
+      other modes use its private subnets. A one-AZ VPC deliberately uses its one selected subnet twice.
+  when: cf_load_balancer_mode == 'none'
+
+- name: Read the HAProxy EC2 key pair
+  amazon.aws.ec2_key_info:
+    names: ['{{ lb_key_name }}']
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  register: cf_lb_key_info
+  when: cf_load_balancer_mode == 'none'
+  tags: [aws_api]
+
+- name: Require an RSA key pair for the FIPS HAProxy hosts
+  ansible.builtin.assert:
+    that:
+      - cf_lb_key_info.keypairs | default([]) | length == 1
+      - (cf_lb_key_info.keypairs | default([{}]) | first).key_type | default('') == 'rsa'
+    fail_msg: >-
+      lb_key_name {{ lb_key_name }} must name an RSA EC2 key pair in {{ aws_region }}. The RHEL 9
+      FIPS HAProxy hosts reject ED25519 SSH keys; create or import an RSA key pair and set both
+      lb_key_name and lb_ssh_private_key_file to that pair.
+  when: cf_load_balancer_mode == 'none'
+
 - name: Read the HAProxy subnets
   amazon.aws.ec2_vpc_subnet_info:
-    subnet_ids: '{{ lb_subnet_ids }}'
+    subnet_ids: '{{ cf_lb_subnet_ids_effective }}'
     region: '{{ aws_region }}'
     validate_certs: '{{ aws_ssl_enabled | default(true) }}'
   register: cf_lb_subnets
-  when: cf_load_balancer_mode == 'none'
+  when:
+    - cf_load_balancer_mode == 'none'
+    - cf_lb_subnet_ids_effective | length == 2
   tags: [aws_api]
 
 # Python's standard ipaddress module gives strict IPv4 and subnet-membership checks without adding
@@ -98,13 +180,79 @@
     cf_lb_cidrs: "{{ cf_lb_subnets.subnets | default([]) | items2dict(key_name='id', value_name='cidr_block') }}"
     cf_fixed_ip_subnet_pairs: >-
       {%- set out = [] -%}
-      {%- for ip, subnet in lb_private_ips | zip(lb_subnet_ids)
+      {%- for ip, subnet in lb_private_ips | zip(cf_lb_subnet_ids_effective)
             if subnet in cf_lb_cidrs and cf_lb_cidrs[subnet] | length > 0 -%}
       {%- set _ = out.append([ip, cf_lb_cidrs[subnet]]) -%}
       {%- endfor -%}
       {{ out }}
   changed_when: false
-  when: cf_load_balancer_mode == 'none'
+  when:
+    - cf_load_balancer_mode == 'none'
+    - cf_lb_subnet_ids_effective | length == 2
+
+- name: Read the load balancer subnet route tables for EIP mode
+  amazon.aws.ec2_vpc_route_table_info:
+    filters:
+      vpc-id: '{{ cf_lb_vpc_id_effective }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  register: cf_lb_route_tables
+  when:
+    - cf_load_balancer_mode == 'none'
+    - lb_external_address_mode == 'eip'
+    - cf_lb_vpc_id_effective | length > 0
+    - cf_lb_subnet_ids_effective | length == 2
+  tags: [aws_api]
+
+- name: Find EIP load balancer subnets without an Internet Gateway route
+  vars:
+    route_tables: '{{ cf_lb_route_tables.route_tables | default([]) }}'
+  ansible.builtin.set_fact:
+    cf_lb_subnets_without_igw: >-
+      {%- set missing = [] -%}
+      {%- set main = [] -%}
+      {%- for table in route_tables
+            if table.associations | default([]) | selectattr('main', 'defined')
+               | selectattr('main', 'equalto', true) | list | length > 0 -%}
+      {%- set _ = main.append(table) -%}
+      {%- endfor -%}
+      {%- for subnet in cf_lb_subnet_ids_effective | unique -%}
+      {%- set explicit = [] -%}
+      {%- for table in route_tables
+            if table.associations | default([]) | selectattr('subnet_id', 'defined')
+               | selectattr('subnet_id', 'equalto', subnet) | list | length > 0 -%}
+      {%- set _ = explicit.append(table) -%}
+      {%- endfor -%}
+      {%- set effective = explicit if explicit | length > 0 else main -%}
+      {%- set good = [] -%}
+      {%- for table in effective -%}
+      {%- for route in table.routes | default([])
+            if route.destination_cidr_block | default('') == '0.0.0.0/0'
+               and route.gateway_id | default('') is match('^igw-')
+               and route.state | default('active') == 'active' -%}
+      {%- set _ = good.append(route) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- if good | length == 0 -%}
+      {%- set _ = missing.append(subnet) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ missing }}
+  when:
+    - cf_load_balancer_mode == 'none'
+    - lb_external_address_mode == 'eip'
+    - cf_lb_vpc_id_effective | length > 0
+    - cf_lb_subnet_ids_effective | length == 2
+
+- name: Fail when EIP load balancer subnets have no Internet Gateway route
+  ansible.builtin.fail:
+    msg: >-
+      lb_external_address_mode=eip requires every load-balancer subnet to use a route table with an
+      active 0.0.0.0/0 route to an Internet Gateway. Missing that route: {{ cf_lb_subnets_without_igw | join(', ') }}.
+      Leave lb_subnet_ids empty with a VPC created by 01_vpc.yaml to select its public subnets, or
+      correct the route tables for these subnets.
+  when:
+    - cf_lb_subnets_without_igw | default([]) | length > 0
 
 # The AWS modules (boto3/botocore) pick the endpoints from the SDK's partition data. An SDK older than a
 # partition doesn't fail on its regions: us-isof-south-1 still matches the commercial partition's region
