@@ -1,0 +1,12 @@
+---
+# AWS Outposts racks (planned; not usable yet). Variables that exist today and that an Outposts
+# install will need. The load balancer, OutpostArn and ingress settings are still to be added.
+aws_region: us-east-1                  # the Outpost's parent region
+rhcos_ami_id: ami-xxxxxxxxxxxxxxxxx    # required
+aws_root_volume_type: gp2              # Outposts has no gp3
+cf_az_count: 1                         # an Outpost is tied to one availability zone
+cf_existing_vpc: true                  # the Outpost subnet already exists; no 01 stack
+vpc_id: vpc-xxxxxxxxxxxxxxxxx
+private_subnet_ids: ['subnet-xxxxxxxxxxxxxxxxx']   # the subnet on the Outpost
+public_subnet_ids: []
+ocp_cluster_publish: Internal

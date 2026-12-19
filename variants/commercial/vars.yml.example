@@ -1,0 +1,8 @@
+---
+# Commercial AWS (partition aws). Only the variables that differ from the role defaults.
+aws_region: us-east-2
+rhcos_ami_id: ami-xxxxxxxxxxxxxxxxx   # required: the RHCOS AMI for this region
+region_ca: ''                          # public CAs; no region CA
+ocp_cluster_publish: External          # or Internal
+external_api_allowed_cidr: 203.0.113.10/32   # required with External
+cf_egress_mode: nat                    # nat, nat-shared or none

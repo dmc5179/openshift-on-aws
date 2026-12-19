@@ -1,0 +1,12 @@
+---
+# AWS secret and ISO regions (aws-iso, aws-iso-b, aws-iso-f). Only the variables that differ from the
+# role defaults.
+aws_region: us-iso-east-1
+rhcos_ami_id: ami-xxxxxxxxxxxxxxxxx   # required: customer-built RHCOS AMI
+region_ca: |                           # required: PEM of the region CA
+  -----BEGIN CERTIFICATE-----
+  ...
+  -----END CERTIFICATE-----
+aws_ssl_enabled: true
+ocp_cluster_publish: Internal
+cf_vpc_endpoint_service_prefix: com.amazonaws   # confirm with describe-vpc-endpoint-services in the region

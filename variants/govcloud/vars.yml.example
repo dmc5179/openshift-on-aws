@@ -1,0 +1,6 @@
+---
+# AWS GovCloud (partition aws-us-gov). Only the variables that differ from the role defaults.
+aws_region: us-gov-west-1
+rhcos_ami_id: ami-xxxxxxxxxxxxxxxxx   # required: a RHCOS AMI in this GovCloud account
+region_ca: ''
+ocp_cluster_publish: Internal
