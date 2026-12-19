@@ -115,6 +115,10 @@
     haproxy_sg_03: >-
       {{ {'LoadBalancerSecurityGroupId': cf_lb.LbSecurityGroupId | default('')}
          if cf_load_balancer_mode == 'none' else {} }}
+    existing_sg_lb: >-
+      {{ {'MasterSecurityGroupId': cf_master_security_group_id,
+          'WorkerSecurityGroupId': cf_worker_security_group_id}
+         if cf_existing_security_groups | bool else {} }}
     outpost_01: >-
       {{ {}
          | combine({'OutpostArn': aws_outpost_arn} if aws_outpost_arn | length > 0 else {})
@@ -168,14 +172,15 @@
           'LbInstanceType': lb_instance_type,
           'LbKeyName': lb_key_name,
           'LbRootVolumeType': cf_root_volume_type,
-          'MetadataHttpTokens': cf_metadata_http_tokens,
-          'SshAllowedCidr': vpc_cidr,
+          'MetadataHttpTokens': 'required',
+          'SshAllowedCidr': ssh_allowed_cidr,
           'InternalClientCidr': internal_client_cidr,
           'Publish': cf_publish,
           'ExternalApiAllowedCidr': external_api_allowed_cidr,
           'ExternalIngressAllowedCidr': external_ingress_allowed_cidr,
           'ExternalAddressMode': lb_external_address_mode,
-          'CreatePlacementGroup': 'yes' if lb_create_placement_group | bool else 'no'}) }}"
+          'CreatePlacementGroup': 'yes' if lb_create_placement_group | bool else 'no'},
+          existing_sg_lb) }}"
       - name: '{{ cf_stack_security }}'
         template: 03_cluster_security.yaml
         ready: "{{ 'no' if cf_lbsg_pending | bool else cf_vpc_ready }}"

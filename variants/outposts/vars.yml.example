@@ -31,8 +31,12 @@ lb_private_ips:
 - <lb-0-private-ip>
 - <lb-1-private-ip>
 lb_external_address_mode: none
+# Defaults to vpc_cidr; use the narrower Ansible helper/admin network. 0.0.0.0/0 is rejected.
+ssh_allowed_cidr: <ansible-helper-cidr>
 external_api_allowed_cidr: <external-api-client-cidr>
 external_ingress_allowed_cidr: <external-ingress-client-cidr>
+# VPC, SSH, and internal-client CIDRs cannot be 0.0.0.0/0. EIP mode requires External publish;
+# change publish and both external CIDRs together in one stack update.
 internal_client_cidr: <internal-client-cidr>
 lb_create_placement_group: true
 

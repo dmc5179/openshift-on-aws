@@ -14,7 +14,8 @@ exception before relying on this design in production.
 
 Two RHEL 9 EC2 instances run HAProxy for the API (6443), machine config service (22623), and ingress
 (80 and 443). Both load-balancer addresses are published in the corresponding DNS A records; there
-is no virtual IP, keepalived, NLB, or EC2 API failover. Port 22623 is reachable only from the VPC.
+is no virtual IP, keepalived, NLB, or EC2 API failover. Port 22623 on the HAProxy hosts accepts only
+the cluster's master and worker security groups.
 For `Publish: external`, public simulation can allocate one EIP to each host, while a rack normally
 uses private addresses reachable through its local gateway.
 
@@ -77,8 +78,14 @@ Start with [`vars.yml.example`](vars.yml.example). The Outposts and local-gatewa
 `aws_local_gateway_route_table_id`, and up to three entries in `aws_onprem_cidrs`. The load-balancer
 inputs are `lb_ami_id`, `lb_instance_type`, `lb_key_name`, two `lb_subnet_ids`, two
 `lb_private_ips`, `lb_external_address_mode`, `external_ingress_allowed_cidr`,
-`internal_client_cidr`, and `lb_create_placement_group`. Set `external_api_allowed_cidr` when using
-external publish.
+`internal_client_cidr`, `ssh_allowed_cidr`, and `lb_create_placement_group`. `ssh_allowed_cidr`
+defaults to `vpc_cidr`; set it to the narrower Ansible helper or admin network when possible. The
+template and preflight reject `0.0.0.0/0` for the VPC, SSH, and internal-client CIDRs.
+
+Set `external_api_allowed_cidr` and `external_ingress_allowed_cidr` when using external publish.
+`lb_external_address_mode: eip` also requires external publish. When changing an existing stack,
+change publish and both external CIDRs in the same update; CloudFormation evaluates the Rules before
+updating resources. HAProxy instances require IMDSv2 by default and use an IMDS hop limit of 1.
 
 Fixed node addressing uses `bootstrap_private_ip`, three `master_private_ips`, and one
 `worker_private_ips` entry per worker. `cf_placement_group_name` places masters and workers in an

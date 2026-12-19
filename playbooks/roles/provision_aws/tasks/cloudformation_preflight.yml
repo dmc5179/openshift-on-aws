@@ -52,12 +52,19 @@
       - lb_subnet_ids | select('match', '^subnet-[0-9a-f]+$') | list | length == 2
       - lb_private_ips | length == 2
       - lb_external_address_mode in ['none', 'eip']
+      - lb_external_address_mode != 'eip' or ocp_cluster_publish == 'External'
+      - vpc_cidr != '0.0.0.0/0'
+      - ssh_allowed_cidr != '0.0.0.0/0'
+      - internal_client_cidr != '0.0.0.0/0'
+      - not (cf_existing_security_groups | bool) or
+        (cf_master_security_group_id | length > 0 and cf_worker_security_group_id | length > 0)
       - master_private_ips | length in [0, 3]
       - worker_private_ips | length in [0, worker_count | int]
     fail_msg: >-
       platform none needs lb_ami_id, lb_key_name, exactly two lb_subnet_ids and lb_private_ips,
-      lb_external_address_mode none or eip, and either no fixed node IPs or three master IPs and one
-      worker IP per worker.
+      lb_external_address_mode none or eip (eip requires External publish); VPC, SSH and internal-client
+      CIDRs narrower than 0.0.0.0/0; both existing security group IDs when 03 is skipped; and either no
+      fixed node IPs or three master IPs and one worker IP per worker.
   when: cf_load_balancer_mode == 'none'
 
 - name: Read the HAProxy subnets
