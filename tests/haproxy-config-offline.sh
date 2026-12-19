@@ -72,9 +72,12 @@ for config in "$work/present.cfg" "$work/absent.cfg"; do
   check_count "$(basename "$config"): API/MCS check timeout" 2 '^    timeout check 10s$' "$config"
   check_count "$(basename "$config"): ingress check timeout" 2 '^    timeout check 5s$' "$config"
   check_count "$(basename "$config"): source-balanced ingress" 2 '^    balance source$' "$config"
-  check_count "$(basename "$config"): one-hour client timeout" 1 '^    timeout client 1h$' "$config"
-  check_count "$(basename "$config"): one-hour server timeout" 1 '^    timeout server 1h$' "$config"
-  check_count "$(basename "$config"): one-hour tunnel timeout" 1 '^    timeout tunnel 1h$' "$config"
+  check_count "$(basename "$config"): global maxconn" 1 '^    maxconn 20000$' "$config"
+  check_count "$(basename "$config"): API/MCS one-hour client timeout" 2 '^    timeout client 1h$' "$config"
+  check_count "$(basename "$config"): API/MCS one-hour server timeout" 2 '^    timeout server 1h$' "$config"
+  check_count "$(basename "$config"): ingress ten-minute client timeout" 2 '^    timeout client 10m$' "$config"
+  check_count "$(basename "$config"): ingress ten-minute server timeout" 2 '^    timeout server 10m$' "$config"
+  check_count "$(basename "$config"): one-hour tunnel timeout on every listener" 4 '^    timeout tunnel 1h$' "$config"
   check_absent "$(basename "$config"): no non-local stats listener" '^listen .*stats|^    bind .*8404' "$config"
 done
 
@@ -111,6 +114,48 @@ if (cd "$repo/playbooks" && ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i 
 else
   check_present "missing required fixed IP has a clear error" 'Fixed-IP lists must contain exactly' "$work/missing.log"
 fi
+
+invalid_case() { # invalid_case <name> <extra-vars JSON> <source-variable>
+  local name=$1 values=$2 source=$3
+  if (cd "$repo/playbooks" && ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, \
+    haproxy_config.yaml -e cf_load_balancer_mode=none -e haproxy_bootstrap=present \
+    -e '{"lb_private_ips":["10.0.1.20","10.0.1.21"],
+         "bootstrap_private_ip":"10.0.2.9",
+         "master_private_ips":["10.0.2.10","10.0.2.11","10.0.2.12"],
+         "worker_private_ips":["10.0.3.10","10.0.3.11"],"worker_count":2}' \
+    -e "$values") >"$work/invalid-$name.log" 2>&1; then
+    fail "$name address is rejected before inventory/template use"
+  else
+    check_present "$name address has strict IPv4 error" 'Invalid plain IPv4 address' "$work/invalid-$name.log"
+    check_present "$name address error names its source" "$source" "$work/invalid-$name.log"
+  fi
+}
+
+invalid_case whitespace '{"lb_private_ips":[" 10.0.1.20","10.0.1.21"]}' 'lb_private_ips\[0\]'
+invalid_case newline '{"master_private_ips":["10.0.2.10","10.0.2.11\nserver injected","10.0.2.12"]}' \
+  'master_private_ips\[1\]'
+invalid_case hostname '{"worker_private_ips":["worker.example.com","10.0.3.11"]}' 'worker_private_ips\[0\]'
+invalid_case octet-range '{"bootstrap_private_ip":"256.0.2.9"}' 'bootstrap_private_ip'
+
+# Prove per-host host-key checking overrides ansible.cfg's global false setting and preserves caller
+# SSH arguments. Port 1 is closed, so the play reaches ssh -vvvv and fails without changing a host.
+mkdir -p "$work/ign"
+if (cd "$repo/playbooks" && ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -vvvv -i localhost, \
+  haproxy_config.yaml -e cf_load_balancer_mode=none -e haproxy_bootstrap=absent \
+  -e '{"lb_private_ips":["127.0.0.1","127.0.0.2"],
+       "master_private_ips":["10.0.2.10","10.0.2.11","10.0.2.12"],
+       "worker_private_ips":["10.0.3.10","10.0.3.11"],"worker_count":2}' \
+  -e "{\"ignition_configs\":\"$work/ign\",\"lb_ssh_common_args\":\"-o ConnectTimeout=1 -o Port=1\"}") \
+  >"$work/ssh.log" 2>&1; then
+  fail "closed-port SSH proof exits non-zero"
+else
+  pass "closed-port SSH proof exits non-zero"
+fi
+check_absent "SSH command omits StrictHostKeyChecking=no" 'StrictHostKeyChecking=no' "$work/ssh.log"
+check_present "SSH command uses accept-new" 'StrictHostKeyChecking=accept-new' "$work/ssh.log"
+check_present "SSH command uses the per-cluster known-hosts file" \
+  "UserKnownHostsFile=$work/ign/lb_known_hosts" "$work/ssh.log"
+check_present "SSH command retains lb_ssh_common_args" 'ConnectTimeout=1' "$work/ssh.log"
 
 echo "failures: $failures"
 exit "$failures"

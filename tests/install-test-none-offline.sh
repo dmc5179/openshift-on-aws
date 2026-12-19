@@ -190,10 +190,17 @@ case "$1 $2" in
     fi ;;
   "route53 list-resource-record-sets")
     if [[ $* == *'--query length('* ]]; then echo 0
+    elif [ -n "${NONE_FOREIGN_ZONE:-}" ] && [[ $* == *"--hosted-zone-id $NONE_FOREIGN_ZONE"* ]] && \
+      [ -n "${NONE_FOREIGN_RECORD:-}" ]; then
+      printf '[{"Name":"%s","Type":"A","TTL":300,"ResourceRecords":[{"Value":"192.0.2.50"}]}]\n' \
+        "$NONE_FOREIGN_RECORD"
     elif [ -e "${NONE_TEARDOWN_MARKER:?}" ]; then
       printf '[{"Name":"api.%s.","Type":"A","TTL":60,"ResourceRecords":[{"Value":"10.0.0.10"},{"Value":"10.0.0.11"}]},{"Name":"api-int.%s.","Type":"A","TTL":60,"ResourceRecords":[{"Value":"10.0.0.10"},{"Value":"10.0.0.11"}]},{"Name":"*.apps.%s.","Type":"A","TTL":60,"ResourceRecords":[{"Value":"10.0.0.10"},{"Value":"10.0.0.11"}]}]\n' \
         "${NONE_RECORD_DOMAIN:?}" "${NONE_RECORD_DOMAIN:?}" "${NONE_RECORD_DOMAIN:?}"
     else echo '[]'; fi ;;
+  "route53 change-resource-record-sets")
+    if [ "${NONE_FAIL_PUBLIC_DELETE:-no}" = yes ] && [[ $* == *'--hosted-zone-id ZPUBLIC'* ]] && \
+      [[ $* == *'"Action":"DELETE"'* ]]; then exit 1; fi ;;
   "cloudformation list-stacks"|"ec2 describe-instances"|"elbv2 describe-load-balancers"|\
   "s3api list-buckets"|"route53 list-hosted-zones") echo 0 ;;
 esac
@@ -218,6 +225,7 @@ cat > "$tmp/bin/openshift-install" <<'EOF'
 #!/usr/bin/env bash
 printf 'openshift-install %s\n' "$*" >> "${NONE_CALLS:?}"
 if [ "${1:-} ${2:-}" = 'destroy cluster' ]; then : > "${NONE_TEARDOWN_MARKER:?}"; fi
+if [ "${1:-} ${2:-}" = 'wait-for install-complete' ]; then sleep 0.2; fi
 exit 0
 EOF
 
@@ -225,6 +233,9 @@ cat > "$tmp/bin/oc" <<'EOF'
 #!/usr/bin/env bash
 printf 'oc %s\n' "$*" >> "${NONE_CALLS:?}"
 case "$*" in
+  *'get csr -o name'*) echo 'certificatesigningrequest.certificates.k8s.io/test-csr' ;;
+  *'adm certificate approve'*)
+    echo 'approved for account 123456789012 AWS_SESSION_TOKEN=fake-session-token-value' ;; # gitleaks:allow (stub token, not a secret)
   *'get clusteroperators -o json'*) echo '{"items":[]}' ;;
   *'get nodes -l node-role.kubernetes.io/master --no-headers'*)
     printf 'm0 Ready\nm1 Ready\nm2 Ready\n' ;;
@@ -273,11 +284,21 @@ run_stub() { # run_stub <case> <publish> <mode> [zone-mode]
   assert_delete "$name: private api purge" "$tmp/calls-$name" ZPRIVATE "api.$name.example.com."
   assert_delete "$name: private api-int purge" "$tmp/calls-$name" ZPRIVATE "api-int.$name.example.com."
   assert_delete "$name: private apps purge" "$tmp/calls-$name" ZPRIVATE "*.apps.$name.example.com."
+  if [ ! -e "$tmp/mirror/$name/.install-test-dns" ]; then
+    echo "PASS $name: DNS state file removed by successful teardown"
+  else
+    echo "FAIL $name: DNS state file remains after successful teardown"
+    fails=$((fails + 1))
+  fi
 }
 
 echo "== platform-none stubbed runs"
 run_stub stub Internal none
 have_not "Internal: no public-zone changes" "$tmp/calls-stub" "--hosted-zone-id ZPUBLIC"
+have_not "CSR log redacts the account ID" "$tmp/log-stub/csrs.log" "123456789012"
+have_not "CSR log redacts the fake token" "$tmp/log-stub/csrs.log" "fake-session-token-value" # gitleaks:allow (stub token, not a secret)
+have "CSR log contains the account placeholder" "$tmp/log-stub/csrs.log" "<acct>"
+have "CSR log contains the token placeholder" "$tmp/log-stub/csrs.log" "AWS_SESSION_TOKEN=<REDACTED>"
 
 run_stub stub-eip External eip
 assert_upsert "External eip: public API A record" "$tmp/calls-stub-eip" ZPUBLIC \
@@ -286,6 +307,9 @@ assert_upsert "External eip: public apps A record" "$tmp/calls-stub-eip" ZPUBLIC
   '*.apps.stub-eip.example.com' 198.51.100.10 198.51.100.11
 assert_delete "External eip: public API purge" "$tmp/calls-stub-eip" ZPUBLIC api.stub-eip.example.com.
 assert_delete "External eip: public apps purge" "$tmp/calls-stub-eip" ZPUBLIC '*.apps.stub-eip.example.com.'
+before "External eip: public DNS purge precedes LB stack deletion" "$tmp/calls-stub-eip" \
+  'change-resource-record-sets --hosted-zone-id ZPUBLIC --change-batch {"Changes":[{"Action":"DELETE"' \
+  'cloudformation delete-stack --stack-name stub-eip-lb'
 
 run_stub stub-none External none
 have "External none: live API instruction" "$tmp/out-stub-none" \
@@ -294,6 +318,8 @@ have "External none: live apps instruction" "$tmp/out-stub-none" \
   "manual DNS required (the HAProxy stack has no public IP pair): create TTL 60 A record *.apps.stub-none.example.com"
 have_not "External none: no public UPSERT" "$tmp/calls-stub-none" \
   "change-resource-record-sets --hosted-zone-id ZPUBLIC --change-batch {\"Changes\":[{\"Action\":\"UPSERT\""
+have_not "External none: no public purge" "$tmp/calls-stub-none" \
+  "change-resource-record-sets --hosted-zone-id ZPUBLIC --change-batch {\"Changes\":[{\"Action\":\"DELETE\""
 
 run_stub stub-no-zone External eip missing
 have "External eip without public zone: API instruction carries both EIPs" "$tmp/out-stub-no-zone" \
@@ -322,6 +348,10 @@ assert_upsert "resume writes private apps to the restored zone" "$tmp/calls-resu
   '*.apps.resume-none.example.com' 10.0.0.10 10.0.0.11
 assert_upsert "resume writes public apps to the restored zone" "$tmp/calls-resume-none" ZPUBLIC \
   '*.apps.resume-none.example.com' 198.51.100.10 198.51.100.11
+have "resume persists private DNS ownership" "$tmp/mirror/resume-none/.install-test-dns" \
+  $'ZPRIVATE\t*.apps.resume-none.example.com'
+have "resume persists public DNS ownership" "$tmp/mirror/resume-none/.install-test-dns" \
+  $'ZPUBLIC\t*.apps.resume-none.example.com'
 
 : > "$tmp/calls-teardown-only"
 : > "$tmp/teardown-only-marker"
@@ -340,6 +370,75 @@ assert_delete "teardown-only purges private apps" "$tmp/calls-teardown-only" ZPR
   '*.apps.resume-none.example.com.'
 assert_delete "teardown-only purges public apps" "$tmp/calls-teardown-only" ZPUBLIC \
   '*.apps.resume-none.example.com.'
+if [ ! -e "$tmp/mirror/resume-none/.install-test-dns" ]; then
+  echo "PASS teardown-only removes the DNS state file"
+else
+  echo "FAIL teardown-only leaves the DNS state file"
+  fails=$((fails + 1))
+fi
+
+echo "== caller-owned zone collision and empty-state teardown"
+write_vars caller-foreign Internal none
+printf 'aws_private_zone_id: ZCALLER\n' >> "$tmp/vars-caller-foreign.yml"
+: > "$tmp/calls-caller-foreign"
+rm -f "$tmp/teardown-caller-foreign"
+NONE_CALLS="$tmp/calls-caller-foreign" NONE_PUBLIC_MODE=none NONE_ZONE_MODE=found \
+  NONE_RECORD_DOMAIN=caller-foreign.example.com \
+  NONE_TEARDOWN_MARKER="$tmp/teardown-caller-foreign" NONE_FOREIGN_ZONE=ZCALLER \
+  NONE_FOREIGN_RECORD='\\052.apps.caller-foreign.example.com.' timeout 90 bash "$script" \
+    --vars "$tmp/vars-caller-foreign.yml" --inventory "$tmp/inventory" \
+    --log-dir "$tmp/log-caller-foreign" --yes --stop-after install --keep \
+    > "$tmp/out-caller-foreign" 2>&1
+caller_foreign_rc=$?
+if [ "$caller_foreign_rc" -ne 0 ]; then echo "PASS caller-owned foreign apps record makes install fail"
+else echo "FAIL caller-owned foreign apps record was overwritten"; fails=$((fails + 1)); fi
+have "foreign-record refusal explains ownership state" "$tmp/out-caller-foreign" \
+  "refusing to overwrite existing A record *.apps.caller-foreign.example.com in caller-owned zone ZCALLER"
+have_not "foreign caller apps record is not UPSERTed" "$tmp/calls-caller-foreign" \
+  '"Name":"*.apps.caller-foreign.example.com"'
+
+write_vars no-dns External eip
+printf 'aws_private_zone_id: ZCALLER\naws_public_zone_id: ZPUBLIC\n' >> "$tmp/vars-no-dns.yml"
+: > "$tmp/calls-no-dns"
+rm -rf -- "$tmp/mirror/no-dns"
+rm -f "$tmp/teardown-no-dns"
+NONE_CALLS="$tmp/calls-no-dns" NONE_PUBLIC_MODE=eip NONE_ZONE_MODE=found \
+  NONE_RECORD_DOMAIN=no-dns.example.com NONE_TEARDOWN_MARKER="$tmp/teardown-no-dns" \
+  timeout 60 bash "$script" --vars "$tmp/vars-no-dns.yml" --inventory "$tmp/inventory" \
+    --log-dir "$tmp/log-no-dns" --yes --teardown-only > "$tmp/out-no-dns" 2>&1
+check "teardown-only without DNS state exits 0" 0 "$?"
+have_not "teardown-only without state deletes nothing in caller private zone" "$tmp/calls-no-dns" \
+  'change-resource-record-sets --hosted-zone-id ZCALLER'
+have_not "teardown-only without state deletes nothing in caller public zone" "$tmp/calls-no-dns" \
+  'change-resource-record-sets --hosted-zone-id ZPUBLIC'
+
+echo "== failed public purge preserves the LB stack and ownership state"
+write_vars fail-public External eip
+printf 'aws_private_zone_id: ZCALLER\naws_public_zone_id: ZPUBLIC\n' >> "$tmp/vars-fail-public.yml"
+mkdir -p "$tmp/mirror/fail-public"
+printf 'ZPUBLIC\tapi.fail-public.example.com\n' > "$tmp/mirror/fail-public/.install-test-dns"
+: > "$tmp/calls-fail-public"
+: > "$tmp/teardown-fail-public"
+NONE_CALLS="$tmp/calls-fail-public" NONE_PUBLIC_MODE=eip NONE_ZONE_MODE=found \
+  NONE_RECORD_DOMAIN=fail-public.example.com NONE_TEARDOWN_MARKER="$tmp/teardown-fail-public" \
+  NONE_FAIL_PUBLIC_DELETE=yes timeout 60 bash "$script" --vars "$tmp/vars-fail-public.yml" \
+    --inventory "$tmp/inventory" --log-dir "$tmp/log-fail-public" --yes --teardown-only \
+    > "$tmp/out-fail-public" 2>&1
+fail_public_rc=$?
+if [ "$fail_public_rc" -ne 0 ]; then echo "PASS failed public purge exits non-zero"
+else echo "FAIL failed public purge exits zero"; fails=$((fails + 1)); fi
+have "failed public purge warns that EIPs remain allocated" "$tmp/out-fail-public" \
+  "keeping HAProxy stack fail-public-lb so its EIPs are not released"
+have "failed public purge prints the record requiring cleanup" "$tmp/out-fail-public" \
+  $'ZPUBLIC\tapi.fail-public.example.com'
+have_not "failed public purge does not delete the LB stack" "$tmp/calls-fail-public" \
+  'cloudformation delete-stack --stack-name fail-public-lb'
+if [ -f "$tmp/mirror/fail-public/.install-test-dns" ]; then
+  echo "PASS failed public purge preserves the DNS state file for retry"
+else
+  echo "FAIL failed public purge removed the DNS state file"
+  fails=$((fails + 1))
+fi
 
 echo
 echo "failures: $fails"

@@ -19,5 +19,9 @@ haproxy_bootstrap: present
 lb_ssh_user: ec2-user
 lb_ssh_private_key_file: ''
 lb_ssh_common_args: ''
+lb_known_hosts_file: '{{ ignition_configs }}/lb_known_hosts'
 
 haproxy_config_path: /etc/haproxy/haproxy.cfg
+haproxy_maxconn: 20000
+# Ingress connections do not need the API/MCS one-hour idle window. WebSocket tunnels retain it.
+haproxy_ingress_timeout: 10m

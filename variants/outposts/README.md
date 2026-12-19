@@ -52,7 +52,15 @@ fixed addresses are set. An empty variable makes the playbook read the correspon
 `cf_stack_lb`, `cf_stack_bootstrap`, `cf_stack_masters`, or each
 `<infrastructure_id>-worker-N` stack. Set `lb_ssh_private_key_file` to the private key for
 `lb_key_name`; `lb_ssh_user` defaults to `ec2-user`, and `lb_ssh_common_args` can carry SSH proxy
-arguments for a bastion.
+arguments for a bastion. The play appends `StrictHostKeyChecking=accept-new` and stores host keys in
+`lb_known_hosts_file`, which defaults to `{{ ignition_configs }}/lb_known_hosts`; removing the
+cluster ignition directory therefore also clears trust for fixed addresses before a reinstall.
+Every resolved frontend and backend address must be a plain IPv4 address.
+
+HAProxy's global connection limit is `haproxy_maxconn` (default `20000`). API and machine-config
+listeners retain one-hour client, server, and tunnel timeouts for watches. Ingress client and server
+timeouts use `haproxy_ingress_timeout` (default `10m`) to release idle connections sooner, while its
+one-hour tunnel timeout continues to support WebSockets.
 
 Configure bootstrap as an API and machine-config backend while the cluster bootstraps:
 
@@ -112,8 +120,11 @@ this order:
    `haproxy_bootstrap=absent`, and deletes 04.
 6. `install` waits for completion and writes `*.apps` TTL-60 A records with both private LB IPs,
    plus both EIPs in the public zone for External `eip` mode.
-7. `teardown` deletes any remaining 04-06 stacks, then 03, `cf_stack_lb`, and 01. It purges the
-   `api`, `api-int`, and `*.apps` records from both zones before removing a script-created zone.
+7. `teardown` deletes any remaining 04-06 stacks and then 03. It removes tracked DNS records before
+   deleting `cf_stack_lb`, so a failed public-record deletion keeps the stack and its EIPs allocated.
+   A script-created private zone is purged and removed; caller-owned private and public zones lose
+   only A records listed in the cluster ignition directory's `.install-test-dns` state file. It then
+   deletes 01 and removes the ignition directory and state file.
 
 Without `--yes`, the command prints this complete sequence without calling AWS, Ansible, `oc`, or
 the installer. A resumed `--from` run and `--teardown-only` use `cf_stack_lb` and rediscover hosted
