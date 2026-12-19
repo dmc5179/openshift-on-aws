@@ -194,6 +194,30 @@ Teardown steps.
 
 In an ISO region a NAT gateway reaches the partition's network, not the commercial internet.
 
+## Outposts and fixed node placement
+
+All parameters in this table are optional; their empty defaults preserve the regional NLB deployment.
+For an Outposts deployment, set `AvailabilityZoneCount` to `1` because an Outpost belongs to one parent
+Availability Zone.
+
+| Template | Parameter | Default | Effect when set |
+|---|---|---|---|
+| 01 | `OutpostArn` | empty | Adds the Outpost ARN to the private subnets. |
+| 01 | `AvailabilityZone` | empty | Uses this parent AZ for private and public subnet 1 instead of the first AZ returned by AWS. It is required with `OutpostArn`. |
+| 01 | `LocalGatewayId` | empty | Routes each non-empty `OnPremCidrs` entry from the private route tables through this local gateway. Set it together with `LocalGatewayRouteTableId`. |
+| 01 | `LocalGatewayRouteTableId` | empty | Associates the VPC with this Outpost local gateway route table. Set it together with `LocalGatewayId`. |
+| 01 | `OnPremCidrs` | empty list | Up to three comma-delimited on-premises IPv4 CIDRs; empty entries are ignored. |
+| 03 | `LoadBalancerSecurityGroupId` | empty | Allows HAProxy hosts in this security group to reach masters on 6443/22623 and workers on 80/443/1936. |
+| 04 | `BootstrapPrivateIp` | empty | Assigns a fixed private IPv4 address to the bootstrap node. |
+| 05 | `Master0PrivateIp`, `Master1PrivateIp`, `Master2PrivateIp` | empty | Assign fixed private IPv4 addresses to the three control plane nodes. |
+| 06 | `WorkerPrivateIp` | empty | Assigns a fixed private IPv4 address to that worker stack's node. |
+| 05, 06 | `PlacementGroupName` | empty | Places the instances in an existing placement group (normally spread). |
+| 04 | `RootVolumeType` | `gp3` | Selects `gp3` or `gp2` for the bootstrap's 120 GiB root disk, matching 05 and 06. |
+
+`01_vpc.yaml` rejects `OutpostArn` without `AvailabilityZone`, rejects a partially specified local
+gateway pair, and rejects more than three `OnPremCidrs` before resource creation. Local-gateway routes
+follow the selected private route-table layout, including the single shared table used by `nat-shared`.
+
 ## Existing VPC and subnets
 
 When the VPC and subnets already exist (for example, provided by the account owner), set

@@ -68,6 +68,15 @@ Parameters:
       group gets an additive 6443 ingress rule sourced from this group. Leave empty otherwise.
     Type: String
 
+  LoadBalancerSecurityGroupId:
+    AllowedPattern: ^$|^sg-[0-9a-f]+$
+    ConstraintDescription: Security group ID must be empty or sg-<id>.
+    Default: ""
+    Description: >-
+      Security group of the HAProxy load balancer hosts. When set, masters allow API and machine-config
+      traffic and workers allow ingress traffic from this group. Leave empty when using the NLB path.
+    Type: String
+
 Rules:
   ExternalNeedsAllowedCidr:
     RuleCondition: !Equals ['external', !Ref Publish]
@@ -91,6 +100,7 @@ Metadata:
       - ExternalApiAllowedCidr
       - InternalLbSecurityGroupId
       - ExternalLbSecurityGroupId
+      - LoadBalancerSecurityGroupId
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -106,11 +116,14 @@ Metadata:
         default: "Internal API NLB Security Group ID"
       ExternalLbSecurityGroupId:
         default: "External API NLB Security Group ID"
+      LoadBalancerSecurityGroupId:
+        default: "HAProxy Load Balancer Security Group ID"
 
 Conditions:
   DoExternal: !Equals ['external', !Ref Publish]
   HasIntLbSg: !Not [!Equals ['', !Ref InternalLbSecurityGroupId]]
   HasExtLbSg: !Not [!Equals ['', !Ref ExternalLbSecurityGroupId]]
+  HasLoadBalancerSg: !Not [!Equals ['', !Ref LoadBalancerSecurityGroupId]]
 
 Resources:
   MasterIngressExternalApi:
@@ -174,6 +187,66 @@ Resources:
       IpProtocol: tcp
       FromPort: 6443
       ToPort: 6443
+
+  MasterIngressLoadBalancerApi:
+    Condition: HasLoadBalancerSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt MasterSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref LoadBalancerSecurityGroupId
+      Description: API server through the HAProxy load balancers
+      IpProtocol: tcp
+      FromPort: 6443
+      ToPort: 6443
+
+  MasterIngressLoadBalancerMachineConfig:
+    Condition: HasLoadBalancerSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt MasterSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref LoadBalancerSecurityGroupId
+      Description: Machine config server through the HAProxy load balancers
+      IpProtocol: tcp
+      FromPort: 22623
+      ToPort: 22623
+
+  WorkerIngressLoadBalancerHttp:
+    Condition: HasLoadBalancerSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt WorkerSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref LoadBalancerSecurityGroupId
+      Description: HTTP ingress through the HAProxy load balancers
+      IpProtocol: tcp
+      FromPort: 80
+      ToPort: 80
+
+  WorkerIngressLoadBalancerHttps:
+    Condition: HasLoadBalancerSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt WorkerSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref LoadBalancerSecurityGroupId
+      Description: HTTPS ingress through the HAProxy load balancers
+      IpProtocol: tcp
+      FromPort: 443
+      ToPort: 443
+
+  WorkerIngressLoadBalancerMetrics:
+    Condition: HasLoadBalancerSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt WorkerSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref LoadBalancerSecurityGroupId
+      Description: HAProxy router metrics from the load balancers
+      IpProtocol: tcp
+      FromPort: 1936
+      ToPort: 1936
 
   MasterSecurityGroup:
     Type: AWS::EC2::SecurityGroup

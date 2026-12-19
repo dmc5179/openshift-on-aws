@@ -23,6 +23,16 @@ Parameters:
     Description: The subnet to launch the worker node into.
     Type: AWS::EC2::Subnet::Id
 
+  WorkerPrivateIp:
+    Default: ""
+    Description: Fixed private IPv4 address for this worker. Leave empty for automatic assignment.
+    Type: String
+
+  PlacementGroupName:
+    Default: ""
+    Description: Existing spread placement group for this worker. Leave empty for none.
+    Type: String
+
   WorkerSecurityGroupId:
     Description: The worker security group ID.
     Type: AWS::EC2::SecurityGroup::Id
@@ -82,6 +92,7 @@ Metadata:
         default: "Host Information"
       Parameters:
       - WorkerInstanceType
+      - PlacementGroupName
       - RootVolumeType
       - RhcosAmi
       - IgnitionLocation
@@ -92,13 +103,18 @@ Metadata:
         default: "Network Configuration"
       Parameters:
       - Subnet
+      - WorkerPrivateIp
     ParameterLabels:
       Subnet:
         default: "Subnet"
+      WorkerPrivateIp:
+        default: "Worker Private IP"
       InfrastructureName:
         default: "Infrastructure Name"
       WorkerInstanceType:
         default: "Worker Instance Type"
+      PlacementGroupName:
+        default: "Placement Group Name"
       RootVolumeType:
         default: "Root Volume Type"
       WorkerInstanceProfileName:
@@ -111,6 +127,10 @@ Metadata:
         default: "Ignition CA String"
       WorkerSecurityGroupId:
         default: "Worker Security Group ID"
+
+Conditions:
+  HasWorkerPrivateIp: !Not [!Equals [!Ref WorkerPrivateIp, ""]]
+  HasPlacementGroup: !Not [!Equals [!Ref PlacementGroupName, ""]]
 
 Resources:
   WorkerLaunchTemplate:
@@ -136,11 +156,13 @@ Resources:
           VolumeType: !Ref RootVolumeType
       IamInstanceProfile: !Ref WorkerInstanceProfileName
       InstanceType: !Ref WorkerInstanceType
+      PlacementGroupName: !If [HasPlacementGroup, !Ref PlacementGroupName, !Ref "AWS::NoValue"]
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
         DeviceIndex: "0"
         GroupSet:
         - !Ref "WorkerSecurityGroupId"
+        PrivateIpAddress: !If [HasWorkerPrivateIp, !Ref WorkerPrivateIp, !Ref "AWS::NoValue"]
         SubnetId: !Ref "Subnet"
       UserData:
         Fn::Base64: !Sub [

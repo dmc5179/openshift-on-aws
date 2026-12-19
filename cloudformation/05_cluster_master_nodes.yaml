@@ -31,6 +31,26 @@ Parameters:
     Description: The subnet to launch the third master node into.
     Type: AWS::EC2::Subnet::Id
 
+  Master0PrivateIp:
+    Default: ""
+    Description: Fixed private IPv4 address for master 0. Leave empty for automatic assignment.
+    Type: String
+
+  Master1PrivateIp:
+    Default: ""
+    Description: Fixed private IPv4 address for master 1. Leave empty for automatic assignment.
+    Type: String
+
+  Master2PrivateIp:
+    Default: ""
+    Description: Fixed private IPv4 address for master 2. Leave empty for automatic assignment.
+    Type: String
+
+  PlacementGroupName:
+    Default: ""
+    Description: Existing spread placement group for the control plane nodes. Leave empty for none.
+    Type: String
+
   MasterSecurityGroupId:
     Description: The master security group ID.
     Type: AWS::EC2::SecurityGroup::Id
@@ -90,6 +110,7 @@ Metadata:
         default: "Host Information"
       Parameters:
       - MasterInstanceType
+      - PlacementGroupName
       - RootVolumeType
       - RhcosAmi
       - IgnitionLocation
@@ -102,6 +123,9 @@ Metadata:
       - Master0Subnet
       - Master1Subnet
       - Master2Subnet
+      - Master0PrivateIp
+      - Master1PrivateIp
+      - Master2PrivateIp
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -111,8 +135,16 @@ Metadata:
         default: "Master-1 Subnet"
       Master2Subnet:
         default: "Master-2 Subnet"
+      Master0PrivateIp:
+        default: "Master-0 Private IP"
+      Master1PrivateIp:
+        default: "Master-1 Private IP"
+      Master2PrivateIp:
+        default: "Master-2 Private IP"
       MasterInstanceType:
         default: "Master Instance Type"
+      PlacementGroupName:
+        default: "Placement Group Name"
       RootVolumeType:
         default: "Root Volume Type"
       MasterInstanceProfileName:
@@ -125,6 +157,12 @@ Metadata:
         default: "Ignition CA String"
       MasterSecurityGroupId:
         default: "Master Security Group ID"
+
+Conditions:
+  HasMaster0PrivateIp: !Not [!Equals [!Ref Master0PrivateIp, ""]]
+  HasMaster1PrivateIp: !Not [!Equals [!Ref Master1PrivateIp, ""]]
+  HasMaster2PrivateIp: !Not [!Equals [!Ref Master2PrivateIp, ""]]
+  HasPlacementGroup: !Not [!Equals [!Ref PlacementGroupName, ""]]
 
 Resources:
   MasterLaunchTemplate:
@@ -150,11 +188,13 @@ Resources:
           VolumeType: !Ref RootVolumeType
       IamInstanceProfile: !Ref MasterInstanceProfileName
       InstanceType: !Ref MasterInstanceType
+      PlacementGroupName: !If [HasPlacementGroup, !Ref PlacementGroupName, !Ref "AWS::NoValue"]
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
         DeviceIndex: "0"
         GroupSet:
         - !Ref "MasterSecurityGroupId"
+        PrivateIpAddress: !If [HasMaster0PrivateIp, !Ref Master0PrivateIp, !Ref "AWS::NoValue"]
         SubnetId: !Ref "Master0Subnet"
       UserData:
         Fn::Base64: !Sub [
@@ -184,11 +224,13 @@ Resources:
           VolumeType: !Ref RootVolumeType
       IamInstanceProfile: !Ref MasterInstanceProfileName
       InstanceType: !Ref MasterInstanceType
+      PlacementGroupName: !If [HasPlacementGroup, !Ref PlacementGroupName, !Ref "AWS::NoValue"]
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
         DeviceIndex: "0"
         GroupSet:
         - !Ref "MasterSecurityGroupId"
+        PrivateIpAddress: !If [HasMaster1PrivateIp, !Ref Master1PrivateIp, !Ref "AWS::NoValue"]
         SubnetId: !Ref "Master1Subnet"
       UserData:
         Fn::Base64: !Sub [
@@ -218,11 +260,13 @@ Resources:
           VolumeType: !Ref RootVolumeType
       IamInstanceProfile: !Ref MasterInstanceProfileName
       InstanceType: !Ref MasterInstanceType
+      PlacementGroupName: !If [HasPlacementGroup, !Ref PlacementGroupName, !Ref "AWS::NoValue"]
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
         DeviceIndex: "0"
         GroupSet:
         - !Ref "MasterSecurityGroupId"
+        PrivateIpAddress: !If [HasMaster2PrivateIp, !Ref Master2PrivateIp, !Ref "AWS::NoValue"]
         SubnetId: !Ref "Master2Subnet"
       UserData:
         Fn::Base64: !Sub [

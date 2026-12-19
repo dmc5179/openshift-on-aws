@@ -53,6 +53,11 @@ Parameters:
     Description: The subnet to launch the bootstrap node into (normally a private subnet; the bootstrap gets no public IP).
     Type: AWS::EC2::Subnet::Id
 
+  BootstrapPrivateIp:
+    Default: ""
+    Description: Fixed private IPv4 address for the bootstrap node. Leave empty for automatic assignment.
+    Type: String
+
   MasterSecurityGroupId:
     Description: The master security group ID.
     Type: AWS::EC2::SecurityGroup::Id
@@ -89,6 +94,15 @@ Parameters:
     Type: String
     Default: "optional"
 
+  RootVolumeType:
+    AllowedValues:
+    - "gp3"
+    - "gp2"
+    Description: >-
+      EBS volume type for the root disk. gp3 is the default; choose gp2 if the region does not offer gp3.
+    Type: String
+    Default: "gp3"
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -101,6 +115,7 @@ Metadata:
       Parameters:
       - RhcosAmi
       - BootstrapInstanceType
+      - RootVolumeType
       - BootstrapInstanceProfileName
       - IgnitionLocation
       - RegionCertificateAuthority
@@ -112,6 +127,7 @@ Metadata:
       - VpcCidr
       - AllowedBootstrapSshCidr
       - BootstrapSubnet
+      - BootstrapPrivateIp
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -123,10 +139,14 @@ Metadata:
         default: "Allowed SSH Source"
       BootstrapSubnet:
         default: "Bootstrap Subnet"
+      BootstrapPrivateIp:
+        default: "Bootstrap Private IP"
       RhcosAmi:
         default: "Red Hat Enterprise Linux CoreOS AMI ID"
       BootstrapInstanceType:
         default: "Bootstrap Instance Type"
+      RootVolumeType:
+        default: "Root Volume Type"
       BootstrapInstanceProfileName:
         default: "Bootstrap Instance Profile Name"
       IgnitionLocation:
@@ -138,6 +158,7 @@ Metadata:
 
 Conditions:
   HasRegionCa: !Not [!Equals [!Ref RegionCertificateAuthority, ""]]
+  HasBootstrapPrivateIp: !Not [!Equals [!Ref BootstrapPrivateIp, ""]]
 
 Resources:
   BootstrapLaunchTemplate:
@@ -172,6 +193,11 @@ Resources:
         LaunchTemplateId: !Ref BootstrapLaunchTemplate
         Version: !GetAtt BootstrapLaunchTemplate.LatestVersionNumber
       ImageId: !Ref RhcosAmi
+      BlockDeviceMappings:
+      - DeviceName: /dev/xvda
+        Ebs:
+          VolumeSize: "120"
+          VolumeType: !Ref RootVolumeType
       IamInstanceProfile: !Ref BootstrapInstanceProfileName
       InstanceType: !Ref BootstrapInstanceType
       NetworkInterfaces:
@@ -180,6 +206,7 @@ Resources:
         GroupSet:
         - !Ref "BootstrapSecurityGroup"
         - !Ref "MasterSecurityGroupId"
+        PrivateIpAddress: !If [HasBootstrapPrivateIp, !Ref BootstrapPrivateIp, !Ref "AWS::NoValue"]
         SubnetId: !Ref "BootstrapSubnet"
       # Ignition pointer config. The region CA is its only CA (.ignition.security.tls.certificateAuthorities):
       # Ignition adds it to the system trust before fetching IgnitionLocation, which in ISO regions is S3

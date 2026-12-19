@@ -31,6 +31,37 @@ Parameters:
     Default: 3
     Type: Number
 
+  AvailabilityZone:
+    Default: ""
+    Description: >-
+      Availability Zone for subnet 1. Required when OutpostArn is set and must be the Outpost's parent AZ.
+      Leave empty to use the region's first available AZ.
+    Type: String
+
+  OutpostArn:
+    Default: ""
+    Description: >-
+      Outpost ARN to assign to the private subnets. Leave empty for regional subnets.
+    Type: String
+
+  LocalGatewayId:
+    Default: ""
+    Description: >-
+      Outpost local gateway ID. Set with LocalGatewayRouteTableId to associate the VPC and route OnPremCidrs.
+    Type: String
+
+  LocalGatewayRouteTableId:
+    Default: ""
+    Description: >-
+      Outpost local gateway route table ID. Set with LocalGatewayId to associate it with this VPC.
+    Type: String
+
+  OnPremCidrs:
+    Default: ""
+    Description: >-
+      Up to three on-premises IPv4 CIDRs to route through LocalGatewayId. Empty entries are ignored.
+    Type: CommaDelimitedList
+
   SubnetBits:
     MinValue: 5
     MaxValue: 13
@@ -145,9 +176,24 @@ Metadata:
         default: "Availability Zones"
       Parameters:
       - AvailabilityZoneCount
+      - AvailabilityZone
+      - OutpostArn
+      - LocalGatewayId
+      - LocalGatewayRouteTableId
+      - OnPremCidrs
     ParameterLabels:
       AvailabilityZoneCount:
         default: "Availability Zone Count"
+      AvailabilityZone:
+        default: "Subnet 1 Availability Zone"
+      OutpostArn:
+        default: "Outpost ARN"
+      LocalGatewayId:
+        default: "Local Gateway ID"
+      LocalGatewayRouteTableId:
+        default: "Local Gateway Route Table ID"
+      OnPremCidrs:
+        default: "On-Premises CIDRs"
       VpcCidr:
         default: "VPC CIDR"
       SubnetBits:
@@ -167,7 +213,44 @@ Metadata:
       CreateNetworkAcl:
         default: "Network ACL"
 
+Rules:
+  OutpostNeedsAvailabilityZone:
+    RuleCondition: !Not [!Equals ['', !Ref OutpostArn]]
+    Assertions:
+    - Assert: !Not [!Equals ['', !Ref AvailabilityZone]]
+      AssertDescription: OutpostArn requires AvailabilityZone (the Outpost's parent AZ).
+  LocalGatewayParametersTogether:
+    Assertions:
+    - Assert: !Or
+      - !And
+        - !Equals ['', !Ref LocalGatewayId]
+        - !Equals ['', !Ref LocalGatewayRouteTableId]
+      - !And
+        - !Not [!Equals ['', !Ref LocalGatewayId]]
+        - !Not [!Equals ['', !Ref LocalGatewayRouteTableId]]
+      AssertDescription: LocalGatewayId and LocalGatewayRouteTableId must either both be set or both be empty.
+  AtMostThreeOnPremCidrs:
+    Assertions:
+    - Assert: !Equals
+      - ''
+      - !Select [3, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      AssertDescription: OnPremCidrs accepts at most three CIDRs.
+
 Conditions:
+  HasAvailabilityZone: !Not [!Equals ['', !Ref AvailabilityZone]]
+  HasOutpostArn: !Not [!Equals ['', !Ref OutpostArn]]
+  HasLocalGateway: !And
+  - !Not [!Equals ['', !Ref LocalGatewayId]]
+  - !Not [!Equals ['', !Ref LocalGatewayRouteTableId]]
+  HasOnPremCidr1: !And
+  - Condition: HasLocalGateway
+  - !Not [!Equals ['', !Select [0, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]]]
+  HasOnPremCidr2: !And
+  - Condition: HasLocalGateway
+  - !Not [!Equals ['', !Select [1, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]]]
+  HasOnPremCidr3: !And
+  - Condition: HasLocalGateway
+  - !Not [!Equals ['', !Select [2, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]]]
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
   DoAz2: !Or [!Equals [2, !Ref AvailabilityZoneCount], Condition: DoAz3]
   DoNatPerAz: !Equals ['nat', !Ref EgressMode]
@@ -179,6 +262,12 @@ Conditions:
   # nat-shared: every private subnet uses PrivateRouteTable1, so tables 2 and 3 aren't created.
   DoPrivateRt2: !And [Condition: DoAz2, !Not [Condition: DoNatShared]]
   DoPrivateRt3: !And [Condition: DoAz3, !Not [Condition: DoNatShared]]
+  HasOnPremCidr1Rt2: !And [Condition: HasOnPremCidr1, Condition: DoPrivateRt2]
+  HasOnPremCidr2Rt2: !And [Condition: HasOnPremCidr2, Condition: DoPrivateRt2]
+  HasOnPremCidr3Rt2: !And [Condition: HasOnPremCidr3, Condition: DoPrivateRt2]
+  HasOnPremCidr1Rt3: !And [Condition: HasOnPremCidr1, Condition: DoPrivateRt3]
+  HasOnPremCidr2Rt3: !And [Condition: HasOnPremCidr2, Condition: DoPrivateRt3]
+  HasOnPremCidr3Rt3: !And [Condition: HasOnPremCidr3, Condition: DoPrivateRt3]
   DoExternal: !Equals ['external', !Ref Publish]
   # Public subnets and the internet gateway: needed for NAT egress or for external load balancers.
   DoPublic: !Or [Condition: DoNat, Condition: DoExternal]
@@ -214,10 +303,14 @@ Resources:
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
-      AvailabilityZone: !Select [0, Fn::GetAZs: !Ref "AWS::Region"]
+      AvailabilityZone: !If [HasAvailabilityZone, !Ref AvailabilityZone, !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]
       Tags:
       - Key: "Name"
-        Value: !Join ["-", [!Ref InfrastructureName, "public", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
+        Value: !Join
+        - "-"
+        - - !Ref InfrastructureName
+          - "public"
+          - !If [HasAvailabilityZone, !Ref AvailabilityZone, !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]
       - Key: kubernetes.io/role/elb
         Value: ""
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
@@ -316,10 +409,15 @@ Resources:
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Select [3, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
-      AvailabilityZone: !Select [0, Fn::GetAZs: !Ref "AWS::Region"]
+      AvailabilityZone: !If [HasAvailabilityZone, !Ref AvailabilityZone, !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]
+      OutpostArn: !If [HasOutpostArn, !Ref OutpostArn, !Ref "AWS::NoValue"]
       Tags:
       - Key: "Name"
-        Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
+        Value: !Join
+        - "-"
+        - - !Ref InfrastructureName
+          - "private"
+          - !If [HasAvailabilityZone, !Ref AvailabilityZone, !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
       - Key: kubernetes.io/role/internal-elb
@@ -334,7 +432,11 @@ Resources:
         Value: !If
         - DoNatShared
         - !Join ["-", [!Ref InfrastructureName, "private"]]
-        - !Join ["-", [!Ref InfrastructureName, "private", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
+        - !Join
+          - "-"
+          - - !Ref InfrastructureName
+            - "private"
+            - !If [HasAvailabilityZone, !Ref AvailabilityZone, !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
@@ -342,6 +444,40 @@ Resources:
     Type: "AWS::EC2::SubnetRouteTableAssociation"
     Properties:
       SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable1
+
+  LocalGatewayRouteTableVpcAssociation:
+    Condition: HasLocalGateway
+    Type: AWS::EC2::LocalGatewayRouteTableVPCAssociation
+    Properties:
+      LocalGatewayRouteTableId: !Ref LocalGatewayRouteTableId
+      VpcId: !Ref VPC
+
+  LocalGatewayRoute1Cidr1:
+    Condition: HasOnPremCidr1
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [0, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable1
+
+  LocalGatewayRoute1Cidr2:
+    Condition: HasOnPremCidr2
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [1, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable1
+
+  LocalGatewayRoute1Cidr3:
+    Condition: HasOnPremCidr3
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [2, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
       RouteTableId: !Ref PrivateRouteTable1
 
   NAT1:
@@ -386,6 +522,7 @@ Resources:
       VpcId: !Ref VPC
       CidrBlock: !Select [4, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
       AvailabilityZone: !Select [1, Fn::GetAZs: !Ref "AWS::Region"]
+      OutpostArn: !If [HasOutpostArn, !Ref OutpostArn, !Ref "AWS::NoValue"]
       Tags:
       - Key: "Name"
         Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [1, Fn::GetAZs: !Ref "AWS::Region"]]]
@@ -411,6 +548,33 @@ Resources:
     Properties:
       SubnetId: !Ref PrivateSubnet2
       RouteTableId: !If [DoNatShared, !Ref PrivateRouteTable1, !Ref PrivateRouteTable2]
+
+  LocalGatewayRoute2Cidr1:
+    Condition: HasOnPremCidr1Rt2
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [0, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable2
+
+  LocalGatewayRoute2Cidr2:
+    Condition: HasOnPremCidr2Rt2
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [1, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable2
+
+  LocalGatewayRoute2Cidr3:
+    Condition: HasOnPremCidr3Rt2
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [2, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable2
 
   NAT2:
     DependsOn:
@@ -454,6 +618,7 @@ Resources:
       VpcId: !Ref VPC
       CidrBlock: !Select [5, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
       AvailabilityZone: !Select [2, Fn::GetAZs: !Ref "AWS::Region"]
+      OutpostArn: !If [HasOutpostArn, !Ref OutpostArn, !Ref "AWS::NoValue"]
       Tags:
       - Key: "Name"
         Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [2, Fn::GetAZs: !Ref "AWS::Region"]]]
@@ -479,6 +644,33 @@ Resources:
     Properties:
       SubnetId: !Ref PrivateSubnet3
       RouteTableId: !If [DoNatShared, !Ref PrivateRouteTable1, !Ref PrivateRouteTable3]
+
+  LocalGatewayRoute3Cidr1:
+    Condition: HasOnPremCidr1Rt3
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [0, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable3
+
+  LocalGatewayRoute3Cidr2:
+    Condition: HasOnPremCidr2Rt3
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [1, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable3
+
+  LocalGatewayRoute3Cidr3:
+    Condition: HasOnPremCidr3Rt3
+    DependsOn: LocalGatewayRouteTableVpcAssociation
+    Type: AWS::EC2::Route
+    Properties:
+      DestinationCidrBlock: !Select [2, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
+      LocalGatewayId: !Ref LocalGatewayId
+      RouteTableId: !Ref PrivateRouteTable3
 
   NAT3:
     DependsOn:
