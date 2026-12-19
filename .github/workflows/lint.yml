@@ -6,9 +6,9 @@ name: lint
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
 
 permissions:
   contents: read
@@ -54,8 +54,8 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
 
-          # Added/copied/modified/renamed files, excluding playbooks/ (being retired).
-          git diff --name-only -z --diff-filter=ACMR "$base" "$head" -- . ':!playbooks/' > "$RUNNER_TEMP/changed"
+          # Added/copied/modified/renamed files.
+          git diff --name-only -z --diff-filter=ACMR "$base" "$head" -- . > "$RUNNER_TEMP/changed"
 
           : > "$RUNNER_TEMP/shell"
           : > "$RUNNER_TEMP/yaml"

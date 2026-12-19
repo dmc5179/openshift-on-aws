@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Static checks for the c2s templates and the Ansible pieces they depend on. Makes no AWS calls.
 #
-#   cloudformation/c2s/tests/static.sh
+#   tests/static.sh
 #
 # cfn-lint runs against commercial, GovCloud and ISO region specs, so a resource type or property
 # missing from an ISO region's spec shows up here, before any deployment.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-c2s=$(dirname "$here")
-repo=$(cd "$c2s/../.." && pwd)
+c2s=$here/../cloudformation
+repo=$(cd "$here/.." && pwd)
 regions=(us-east-1 us-gov-west-1 us-iso-east-1 us-iso-west-1 us-isob-east-1 us-isob-west-1 us-isof-east-1 us-isof-south-1)
 rc=0
 
@@ -17,7 +17,7 @@ echo "== cfn-lint (${regions[*]})"
 cfn-lint --regions "${regions[@]}" -- "$c2s"/*.yaml || rc=1
 
 echo "== yamllint (repo .yamllint)"
-(cd "$repo" && yamllint cloudformation/c2s/*.yaml \
+(cd "$repo" && yamllint cloudformation/*.yaml \
   playbooks/cloudformation_targets.yaml \
   playbooks/roles/provision_aws/tasks/cloudformation_targets.yml \
   playbooks/cloudformation_preflight.yaml \

@@ -12,7 +12,7 @@ botocore>=1.35.0
 # Nothing else is required: the roles use only ansible.builtin modules and stdlib Jinja filters
 # (b64encode/b64decode, from_json/from_yaml, to_nice_yaml, items2dict, fileglob, ...).
 #
-# CLI tools the roles and cloudformation/c2s/tests/*.sh call (versions tested on Fedora 44;
+# CLI tools the roles and tests/*.sh call (versions tested on Fedora 44;
 # see playbooks/docs/requirements.md for install notes):
 #   ansible-playbook   ansible-core 2.20.x (2.20.7)
 #   aws                AWS CLI v2 (2.40.0)

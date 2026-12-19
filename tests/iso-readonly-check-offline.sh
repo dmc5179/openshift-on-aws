@@ -12,7 +12,7 @@
 # exactly one check; --out writes the same bytes as stdout; the run ends "failures: N" and exits
 # non-zero when any check failed.
 #
-#   cloudformation/c2s/tests/iso-readonly-check-offline.sh
+#   tests/iso-readonly-check-offline.sh
 set -uo pipefail
 
 # Hermetic: never see (or print) the caller's own AWS credentials or region.

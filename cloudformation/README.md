@@ -179,7 +179,7 @@ The order that works, leaving nothing behind:
 6. Delete the local `ignition_configs` directory: it contains the cluster's root AWS credentials
    (`openshift/99_cloud-creds-secret.yaml`, embedded in `bootstrap.ign`) and the pull secret.
 
-`cloudformation/c2s/tests/install-test.sh` is an end-to-end test runner that walks the Order and
+`tests/install-test.sh` is an end-to-end test runner that walks the Order and
 Teardown steps.
 
 ## Egress: nat, nat-shared or none

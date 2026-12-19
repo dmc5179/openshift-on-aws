@@ -53,7 +53,7 @@ should be added only for AWS STS mode with a private OIDC bucket.
 Squid 5.5 will not start if a list holds both `x` and `.x`, so an `AllowedDomains` entry must not
 repeat a name that a leading-dot entry already covers (for example `s3.<region>.amazonaws.com`,
 covered by `.s3.<region>.amazonaws.com`). Check a changed template or list offline with
-`cloudformation/c2s/tests/simulator-squid-container.sh` (podman; runs the Squid part of the NAT
+`tests/simulator-squid-container.sh` (podman; runs the Squid part of the NAT
 user data in a UBI 9 container for both `CreateMirrorHosts` values).
 
 RHUI uses certificates from Red Hat's private Entitlement CA. Squid peeks at each server
@@ -76,7 +76,7 @@ the stack with:
 aws cloudformation create-stack \
   --region <region> \
   --stack-name disconnected-simulator \
-  --template-body file://cloudformation/disconnected_vpc/disconnected_vpc.yaml \
+  --template-body file://disconnected_vpc/disconnected_vpc.yaml \
   --parameters file://simulator-parameters.json \
   --capabilities CAPABILITY_IAM
 ```
@@ -100,7 +100,7 @@ Read the exported `<stack>-VpcId`, `<stack>-PrivateSubnetIds`, and
 `<stack>-PublicSubnetIds` values. `PrivateSubnetIds` deliberately excludes the separately exported
 `MirrorSubnetId`: never install cluster nodes in the mirror subnet because its RHUI/AWS CLI access
 is broader than the cluster allow-list. In the variables used by
-`cloudformation/c2s/tests/install-test.sh`, set
+`tests/install-test.sh`, set
 `cf_existing_vpc: true`, `vpc_id` to the VPC export, and `private_subnet_ids` to the private subnet
 export split into a YAML list. External publish also needs `public_subnet_ids`, and the simulator
 stack's `ClusterBaseDomain` must match the install's base domain.

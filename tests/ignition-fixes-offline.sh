@@ -13,11 +13,11 @@
 #   installer writes both .yaml and .yml, and 4.16+ adds the Cluster API manifests), and the
 #   leftover check must fail when a file outside those globs still carries the random ID.
 #
-#   cloudformation/c2s/tests/ignition-fixes-offline.sh
+#   tests/ignition-fixes-offline.sh
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-role=$(cd "$here/../../../playbooks/roles/generate_ignition" && pwd)
+role=$(cd "$here/../playbooks/roles/generate_ignition" && pwd)
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 fails=0
 check() { # check <description> <expected> <actual>

@@ -2,7 +2,7 @@
 
 The AWS playbooks (`cloudformation_preflight.yaml`,
 `cloudformation_targets.yaml`, `generate_ignition.yaml`), the roles they pull in
-(`provision_aws`, `generate_ignition`) and the `cloudformation/c2s/tests/*.sh`
+(`provision_aws`, `generate_ignition`) and the `tests/*.sh`
 scripts depend on pinned Ansible collections, Python packages and CLI tools, so
 a live run doesn't depend on whatever the host happens to have installed.
 `playbooks/requirements-inventory.tsv` lists every module use and the collection
@@ -29,14 +29,14 @@ To keep the pinned set separate from the system collections
 ansible-galaxy collection install -r playbooks/requirements.yml -p /tmp/p9-collections
 export ANSIBLE_COLLECTIONS_PATH=/tmp/p9-collections
 ansible-playbook -i localhost, --syntax-check playbooks/cloudformation_preflight.yaml
-cloudformation/c2s/tests/static.sh
+tests/static.sh
 ```
 
 Python packages (`boto3`, `botocore`) can go in a venv or under `--user`.
 
 ## CLI tools
 
-The roles and `cloudformation/c2s/tests/*.sh` call these; versions tested on
+The roles and `tests/*.sh` call these; versions tested on
 Fedora 44:
 
 | Tool | Tested | Used by |

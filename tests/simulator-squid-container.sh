@@ -15,7 +15,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-template=$here/../../disconnected_vpc/disconnected_vpc.yaml
+template=$here/../disconnected_vpc/disconnected_vpc.yaml
 image=${UBI_IMAGE:-registry.access.redhat.com/ubi9/ubi}
 regions=("$@")
 [ ${#regions[@]} -gt 0 ] || regions=(us-east-2 us-east-1 us-gov-west-1)

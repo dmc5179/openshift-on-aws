@@ -4,9 +4,9 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../../.." && pwd)
-template=$repo/cloudformation/disconnected_vpc/disconnected_vpc.yaml
-retired=$repo/cloudformation/disconnected_vpc/disconnected_vpc_plus.yaml
+repo=$(cd "$here/.." && pwd)
+template=$repo/disconnected_vpc/disconnected_vpc.yaml
+retired=$repo/disconnected_vpc/disconnected_vpc_plus.yaml
 failures=0
 
 fail() {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Full UPI install test through the c2s CloudFormation path (cloudformation/c2s/), driven by the
+# Full UPI install test through the CloudFormation path (cloudformation/), driven by the
 # repo playbooks: the 01-06 + iam_roles.yaml stacks, DNS, ignition, nodes, bootstrap, install,
 # verify and teardown. This is the L2 run book (TESTING.md) in script form; each stage is one
-# step of the "Order" section in cloudformation/c2s/README.md.
+# step of the "Order" section in cloudformation/README.md.
 #
 #   install-test.sh --vars <extra-vars.yml> --inventory <hosts> [--yes] [--stop-after <stage>]
 #                   [--from <stage>] [--teardown-only] [--keep] [--iam] [--log-dir <dir>]
@@ -59,8 +59,8 @@
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-c2s=$(dirname "$here")
-repo=$(dirname "$(dirname "$c2s")")
+c2s=$here/../cloudformation
+repo=$(cd "$here/.." && pwd)
 playbooks=$repo/playbooks
 
 usage() { sed -n '2,41p' "$0"; }
@@ -253,7 +253,7 @@ case $aws_partition in
     if [ -z "$region_ca" ] && ! $teardown_only; then  # deleting needs no region_ca
       echo "region_ca is empty, but $aws_region is in the $aws_partition partition: the playbooks need" >&2
       echo "it (generate_ignition puts it into additionalTrustBundle, 04 takes it as" >&2
-      echo "RegionCertificateAuthority; see cloudformation/c2s/README.md \"Order\" step 0). Set" >&2
+      echo "RegionCertificateAuthority; see cloudformation/README.md \"Order\" step 0). Set" >&2
       echo "region_ca in the vars file." >&2
       exit 2
     fi

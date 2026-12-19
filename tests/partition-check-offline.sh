@@ -5,7 +5,7 @@
 # mentions amazonaws.com is prose, not a hard-coded partition) but still flag code lines whose
 # trailing comment carries a suffix, and keep allowlisting the partition data map. No AWS calls.
 #
-#   cloudformation/c2s/tests/partition-check-offline.sh
+#   tests/partition-check-offline.sh
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

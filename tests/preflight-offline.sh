@@ -4,11 +4,11 @@
 # supplied as fake data, so this checks the logic only: AZ count, endpoint and instance type
 # checks, the RHCOS AMI and region CA checks, and the parameter files. No AWS calls.
 #
-#   cloudformation/c2s/tests/preflight-offline.sh
+#   tests/preflight-offline.sh
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../../.." && pwd)
+repo=$(cd "$here/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fails=0

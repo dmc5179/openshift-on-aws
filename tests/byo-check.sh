@@ -37,8 +37,8 @@
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-c2s=$(dirname "$here")
-repo=$(cd "$c2s/../.." && pwd)
+c2s=$here/../cloudformation
+repo=$(cd "$here/.." && pwd)
 
 region=""
 ami=""

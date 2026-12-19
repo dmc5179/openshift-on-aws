@@ -25,7 +25,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-c2s=$(dirname "$here")
+c2s=$here/../cloudformation
 scenario=${1:-}
 shift || true
 region=${AWS_REGION:-}

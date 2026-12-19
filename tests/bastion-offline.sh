@@ -8,7 +8,7 @@
 # with nothing to delete exiting 0. Terminate/delete calls flip a state file so later describe
 # lookups answer "gone", the way a real account would — the leftover PASS lines verify that path.
 #
-#   cloudformation/c2s/tests/bastion-offline.sh
+#   tests/bastion-offline.sh
 set -uo pipefail
 
 # Hermetic: never see (or print) the caller's own AWS credentials or region.

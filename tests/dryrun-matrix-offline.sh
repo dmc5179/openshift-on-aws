@@ -39,7 +39,7 @@
 #      (missing check, install-test.sh lines 168-172), before any stage runs.
 #   7. every case: no fake secret from the vars files in any output line.
 #
-#   cloudformation/c2s/tests/dryrun-matrix-offline.sh
+#   tests/dryrun-matrix-offline.sh
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

@@ -10,7 +10,7 @@
 #   tasks/aws_cloud_ca_manifest.yml and aws_cloud_ca_bootstrap.yml on fake files.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-role=$(cd "$here/../../../playbooks/roles/generate_ignition" && pwd)
+role=$(cd "$here/../playbooks/roles/generate_ignition" && pwd)
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 fails=0
 b64=$(printf 'x' | base64)

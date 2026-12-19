@@ -18,7 +18,7 @@
 # bounded: a run still alive 60 s after the SIGINT is killed with kill -9 on its group and
 # reported FAIL; the complete-run case is wrapped in `timeout` directly.
 #
-#   cloudformation/c2s/tests/keep-interrupt-offline.sh
+#   tests/keep-interrupt-offline.sh
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

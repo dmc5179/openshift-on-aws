@@ -26,8 +26,8 @@ set -uo pipefail
 set +x
 
 here=$(cd "$(dirname "$0")" && pwd)
-c2s=$(dirname "$here")
-repo=$(cd "$c2s/../.." && pwd)
+c2s=$here/../cloudformation
+repo=$(cd "$here/.." && pwd)
 env_file=secrets/aws.env
 level='read'
 region=""

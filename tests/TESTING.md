@@ -150,7 +150,7 @@ passed, and offline test code.
 | 9 | ISO read-only check (T53), run by someone with ISO access, output sent back | none (no ISO access; find someone who has) | read the returned output | none (read-only calls in the ISO account) | no (the run itself); `maas-ask` triage of the returned output | the C1–C10 output, account IDs masked |
 | 10 | Optional, when there is time: full install creating its own VPC — External, NLB security groups on (the T46 shape without `cf_existing_vpc`) | approve the spend | 2 h run and teardown | cluster time, one NAT gateway, NLBs | never the install; results file from the logs after the leak scan passes (OpenCode worker) | results file; teardown leaves nothing |
 | 11 | Optional: Internal install through `tests/bastion.sh` (T51), including `--keep` | approve the spend | 2–2.5 h | cluster time, NAT gateway, t3.micro bastion | same as 10 | the proxy proof lines pass; results file |
-| 12 | Optional: full install inside the disconnected simulator VPC (`cloudformation/disconnected_vpc/disconnected_vpc.yaml`; needs one `RhelAmiId`, RHEL 9 with RHUI) | approve; RHUI-enabled RHEL 9 AMI | 3 h | cluster time; the VPC brings its own NAT, helper and registry | same as 10 | results file |
+| 12 | Optional: full install inside the disconnected simulator VPC (`disconnected_vpc/disconnected_vpc.yaml`; needs one `RhelAmiId`, RHEL 9 with RHUI) | approve; RHUI-enabled RHEL 9 AMI | 3 h | cluster time; the VPC brings its own NAT, helper and registry | same as 10 | results file |
 | 13 | Optional: `cf_existing_security_groups` in a full install | approve | +30 min on top of step 10 | as step 10 | same as 10 | teardown keeps the caller's groups |
 
 Step 10 result, 2026-12-12, commercial `us-east-2`, OCP 4.22.18 (attempt 3; Codex ran it, Claude verified): `install-test.sh --yes --iam` in three groups (`--stop-after dns`, `--from ignition --stop-after bootstrap`, `--from install`), External, NLB security groups on, own VPC stack. Every stage passed (bootstrap 17m28s, install 14m12s); 34 cluster operators Available, none Degraded or Progressing; 3/3 control-plane and 2/2 worker nodes Ready; all three target groups healthy; C6 printed "kept: *.apps" in both zones (the ingress operator manages them). Teardown passed and an independent check found only the sandbox stack, no VPC, EIP, instance, load balancer, volume, zone, bucket or role, and an empty `mirror_base`. Attempt 1 found the `~/.kube` write (T55); attempt 2 found the lost zone IDs on `--from install` and the leftover install-config and SSH key (T56); attempt 3 found the verify stage calling AWS with the placeholder ARN in live runs (fixed: dry runs only).
@@ -235,7 +235,7 @@ user so this can be done without touching the account owner's credentials.
 
 1. L0 and the L1 scenarios pass in the target region.
 2. Build a mirror registry reachable from the VPC (EgressMode none) and mirror the release.
-3. Run "Order" from `../README.md` twice: once with `ocp_cluster_publish: Internal`, once with
+3. Run "Order" from `../cloudformation/README.md` twice: once with `ocp_cluster_publish: Internal`, once with
    `External` (`ExternalApiAllowedCidr` = the tester's address). Use a commercial RHCOS AMI.
 4. Record for each T-row: pass/fail, the command and its output, in `tests/results/<date>-<region>.md`.
 

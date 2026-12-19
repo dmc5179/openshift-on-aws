@@ -18,14 +18,14 @@ variables for publish Internal/External and the CloudFormation path. Defaults ar
 | aws_public_zone_id | `''` | Optional explicit hosted zone ID for the public zone (`spec.publicZone.id`), same override as `aws_private_zone_id`. Only meaningful with `ocp_cluster_publish: External`, where the installer otherwise looks the public zone up from `baseDomain`. Leading `/hostedzone/` stripped |
 | ec2_instance_type | bootstrap `m5.xlarge`, master `m5.xlarge`, worker `m5.2xlarge` | Instance types. `cloudformation_preflight.yaml` checks each is offered in every AZ used. Bootstrap needs 4 vCPU and 16 GB |
 | public_subnet_ids | `[]` | CloudFormation path with `cf_existing_vpc`; `ocp_cluster_publish: External` only: subnets routed to an internet gateway, for the internet-facing API load balancer. In an ISO region, "internet" is that partition's network |
-| aws_instance_profiles | `openshift4-{bootstrap,master,worker}-profile` | Instance profiles (from `cloudformation/c2s/iam_roles.yaml`); `cf_instance_profiles` defaults to this, and the preflight warns about any name that doesn't exist |
+| aws_instance_profiles | `openshift4-{bootstrap,master,worker}-profile` | Instance profiles (from `cloudformation/iam_roles.yaml`); `cf_instance_profiles` defaults to this, and the preflight warns about any name that doesn't exist |
 | aws_root_volume_type | `gp3` | Root volume type (`cf_root_volume_type` defaults to this) |
 | aws_metadata_http_tokens | `optional` | IMDS token setting (`required` for IMDSv2; the templates set hop limit 2). `cf_metadata_http_tokens` defaults to this |
 | private_subnet_ids | `[subnet_id]` | Private subnets, one per AZ. CloudFormation path with `cf_existing_vpc`: the subnets for 02–06 |
 | vpc_cidr | `10.0.0.0/16` | VPC CIDR: 01's `VpcCidr`, and 03/04 allow cluster traffic from it |
 | external_api_allowed_cidr | `''` | Required for External: clients allowed to reach 6443 through the external NLB (03 `ExternalApiAllowedCidr`) |
 
-## CloudFormation path (`cloudformation/c2s/`)
+## CloudFormation path (`cloudformation/`)
 
 `cloudformation_preflight.yaml` checks the region (read-only) and writes one parameter file per
 stack into `cf_params_dir`. `cloudformation_targets.yaml` registers the nodes with the target
@@ -39,8 +39,8 @@ groups after 04 and 05.
 | cf_stack_worker_prefix | `<infrastructure_id>-worker` | 06 stacks are `<prefix>-0` … `<prefix>-<worker_count - 1>` |
 | cf_az_count | `3` | Upper bound for `AvailabilityZoneCount`; the preflight lowers it to what the region offers |
 | cf_egress_mode | `none` | 01 `EgressMode`: `nat` (one NAT gateway per AZ), `nat-shared` (one NAT gateway and one private route table for all AZs) or `none` |
-| cf_existing_vpc | `false` | `true`: the VPC and subnets exist already. No 01 stack; 02–06 use `vpc_id`, `private_subnet_ids` and `public_subnet_ids`, which the preflight checks (see `cloudformation/c2s/README.md`, "Existing VPC and subnets") |
-| cf_existing_security_groups | `false` | `true`: the security groups exist already. No 03 stack; 04–06 use `cf_master_security_group_id` and `cf_worker_security_group_id`, which the preflight checks exist (and are in `vpc_id` with `cf_existing_vpc`); missing ingress rules are only warned about (see `cloudformation/c2s/README.md`, "Existing security groups and instance profiles") |
+| cf_existing_vpc | `false` | `true`: the VPC and subnets exist already. No 01 stack; 02–06 use `vpc_id`, `private_subnet_ids` and `public_subnet_ids`, which the preflight checks (see `cloudformation/README.md`, "Existing VPC and subnets") |
+| cf_existing_security_groups | `false` | `true`: the security groups exist already. No 03 stack; 04–06 use `cf_master_security_group_id` and `cf_worker_security_group_id`, which the preflight checks exist (and are in `vpc_id` with `cf_existing_vpc`); missing ingress rules are only warned about (see `cloudformation/README.md`, "Existing security groups and instance profiles") |
 | cf_master_security_group_id, cf_worker_security_group_id | `''` | Group IDs for `cf_existing_security_groups` |
 | aws_nlb_security_groups | `false` | `true` creates security groups for the API NLBs (02 `NlbSecurityGroups`): ingress tcp 6443/22623 from `vpc_cidr` on the internal one and tcp 6443 from `external_api_allowed_cidr` on the external one (Publish `External`), and 03 then allows the NLBs to reach the control plane. The 03 parameter file takes the group IDs from the 02 stack outputs, so with this on, run the preflight again after 02 exists (03 stays pending until then). Security groups can only be attached when an NLB is created, so turning this on for an existing cluster (02 created without them) replaces the NLBs |
 | cf_vpc_endpoint_service_prefix | `com.amazonaws` | 01 `VpcEndpointServicePrefix`; the preflight checks `<prefix>.<region>.<service>` exists |

@@ -1,6 +1,6 @@
 ---
 # Register the bootstrap and control plane nodes built by the c2s CloudFormation stacks
-# (cloudformation/c2s/04 and 05) with the target groups from 02. CloudFormation can't do this itself:
+# (cloudformation/04 and 05) with the target groups from 02. CloudFormation can't do this itself:
 # the target groups exist before the instances. When Publish is external, the nodes also go into the
 # external API target group.
 #

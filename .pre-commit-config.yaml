@@ -6,9 +6,6 @@
 # lint-clean, and the whitespace hooks would rewrite hundreds of files.
 # CI (.github/workflows/lint.yml) lints only the files changed in a push/PR.
 
-# playbooks/ is being retired (AGENTS.md repo hygiene item 1); don't lint it.
-exclude: ^playbooks/
-
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0

@@ -21,10 +21,10 @@ ec2_instance_type:
   master: m5.xlarge
   worker: m5.2xlarge
 
-# ---- CloudFormation path (cloudformation/c2s/) ----
+# ---- CloudFormation path (cloudformation/) ----
 # infrastructure_id (required, no default) is the single source of the infra ID: every stack's
 # InfrastructureName and the generate_ignition rewrite of the random ID use it.
-cf_template_dir: "{{ playbook_dir }}/../cloudformation/c2s"
+cf_template_dir: "{{ playbook_dir }}/../cloudformation"
 cf_params_dir: "{{ lookup('env', 'HOME') }}/cf-params/{{ infrastructure_id }}"
 cf_stack_vpc: "{{ infrastructure_id }}-vpc"
 cf_stack_infra: "{{ infrastructure_id }}-infra"

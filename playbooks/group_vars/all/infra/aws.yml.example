@@ -62,7 +62,7 @@ subnet_id: 'subnet-'
 # for the internet-facing API load balancer. In an ISO region they face that partition's network.
 public_subnet_ids: []
 
-# CloudFormation path (cloudformation/c2s/): cloudformation_preflight.yaml checks the region and writes
+# CloudFormation path (cloudformation/): cloudformation_preflight.yaml checks the region and writes
 # every stack's parameter file from these; cloudformation_targets.yaml registers the nodes.
 # Full list with defaults: roles/provision_aws/defaults/main.yml and docs/vars-aws.md.
 infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack and the generate_ignition rewrite
@@ -86,7 +86,7 @@ ec2_instance_type:
   master: m5.xlarge
   worker: m5.2xlarge
 
-# Instance profiles (must exist; cloudformation/c2s/iam_roles.yaml creates these names), root
+# Instance profiles (must exist; cloudformation/iam_roles.yaml creates these names), root
 # volume type and IMDS token setting. Defaults shown.
 #aws_instance_profiles:
 #  bootstrap: openshift4-bootstrap-profile

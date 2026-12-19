@@ -1,6 +1,6 @@
 ---
 # Check the target region and write the parameter file for each c2s CloudFormation stack
-# (cloudformation/c2s/), all from the Ansible variables. Read-only against AWS; writes files under
+# (cloudformation/), all from the Ansible variables. Read-only against AWS; writes files under
 # cf_params_dir. Run it before 01, again after 01 (for 02 and 03), and again after the ignition
 # configs exist (for 04-06).
 #

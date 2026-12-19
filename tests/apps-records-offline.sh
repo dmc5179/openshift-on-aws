@@ -5,7 +5,7 @@
 # backslash, JSON-escaped to \\052 in its output) and the filter must match that spelling and the
 # literal "*.apps..." one, and nothing else. No AWS calls.
 #
-#   cloudformation/c2s/tests/apps-records-offline.sh
+#   tests/apps-records-offline.sh
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
