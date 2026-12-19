@@ -88,6 +88,30 @@ The mode variables are `ocp_platform: none`, `cf_load_balancer_mode: none`, and 
 defaults to `<infrastructure_id>-lb`). `cf_load_balancer_mode: nlb` remains paired with
 `ocp_platform: aws`.
 
+## Install-test run order
+
+Run `tests/install-test.sh` with the Outposts vars file and inventory. Its platform-none stages use
+this order:
+
+1. `vpc` creates `01_vpc.yaml` (or validates `cf_existing_vpc`).
+2. `infra-security` creates `cf_stack_lb` from `lb-haproxy.yaml`, reruns the preflight after the LB
+   security-group output exists, and then creates `03_cluster_security.yaml`. It does not create 02.
+3. `dns` writes TTL-60 `api-int` and `api` A records with both LB private IPs. External `eip` mode
+   also writes public `api` with both EIPs; if no public zone or EIP pair is available, the script
+   prints the manual record required.
+4. `ignition` generates the platform-none manifests. `nodes` creates 04, 05, and each 06 stack,
+   then runs `haproxy_config.yaml` with `haproxy_bootstrap=present`.
+5. `bootstrap` waits for bootstrap completion, reruns the HAProxy playbook with
+   `haproxy_bootstrap=absent`, and deletes 04.
+6. `install` waits for completion and writes `*.apps` TTL-60 A records with both private LB IPs,
+   plus both EIPs in the public zone for External `eip` mode.
+7. `teardown` deletes any remaining 04-06 stacks, then 03, `cf_stack_lb`, and 01. It purges the
+   `api`, `api-int`, and `*.apps` records from both zones before removing a script-created zone.
+
+Without `--yes`, the command prints this complete sequence without calling AWS, Ansible, `oc`, or
+the installer. A resumed `--from` run and `--teardown-only` use `cf_stack_lb` and rediscover hosted
+zones the same way as a full run.
+
 ## What can be simulated
 
 A commercial-region VPC can exercise the platform-none manifests, fixed private addresses, HAProxy

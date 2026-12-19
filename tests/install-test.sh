@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Full UPI install test through the CloudFormation path (cloudformation/), driven by the
 # repo playbooks: the 01-06 + iam_roles.yaml stacks, DNS, ignition, nodes, bootstrap, install,
-# verify and teardown. This is the L2 run book (TESTING.md) in script form; each stage is one
-# step of the "Order" section in cloudformation/README.md.
+# verify and teardown. With ocp_platform: none it uses 01, lb-haproxy, 03-06 and HAProxy A
+# records/configuration instead of 02 and its NLBs. This is the L2 run book (TESTING.md) in
+# script form; each stage is one step of the "Order" section in cloudformation/README.md.
 #
 #   install-test.sh --vars <extra-vars.yml> --inventory <hosts> [--yes] [--stop-after <stage>]
 #                   [--from <stage>] [--teardown-only] [--keep] [--iam] [--log-dir <dir>]
@@ -13,25 +14,27 @@
 #   bucket          create the ignition bucket if missing, block public access
 #   vpc             preflight + create <infra>-vpc (01). With cf_existing_vpc: true in the vars file,
 #                   preflight only: no 01 stack, the VPC is vpc_id (and teardown never deletes it)
-#   infra-security  preflight + create <infra>-infra (02), preflight again + create
-#                   <infra>-security (03: its file is pending until 02 exists). With
-#                   cf_existing_security_groups: true in the vars file, only 02: 04-06 take the
-#                   caller's master/worker security group IDs and teardown never deletes them
-#   dns             private zone <cluster>.<base> in the VPC (unless aws_private_zone_id), alias
-#                   api-int and api to the internal NLB; External: api in the public zone to the
-#                   external NLB; NLB names and zone IDs come from 02's outputs
+#   infra-security  platform aws: preflight + create <infra>-infra (02); platform none: create
+#                   cf_stack_lb from lb-haproxy.yaml. Preflight again + create
+#                   <infra>-security (03: its file is pending until the load balancer exists). With
+#                   cf_existing_security_groups: true in the vars file, only the selected load
+#                   balancer stack: 04-06 take the caller's groups and teardown never deletes them
+#   dns             private zone <cluster>.<base> in the VPC (unless aws_private_zone_id). Platform
+#                   aws aliases api-int/api to the NLBs; platform none writes TTL-60 A records with
+#                   both HAProxy private IPs and, for External eip mode, both public IPs
 #   ignition        generate_ignition.yaml; metadata.json infraID must match infrastructure_id
 #   nodes           upload bootstrap.ign, preflight, create -bootstrap and -masters in parallel,
-#                   register targets, one -worker-N stack per -worker-N.json parameter file
-#   bootstrap       wait-for bootstrap-complete, drop the bootstrap from the target groups
-#                   (cf_targets_bootstrap_state=absent), delete the -bootstrap stack
+#                   one -worker-N stack per parameter file, then register NLB targets (aws) or
+#                   configure both HAProxy hosts with bootstrap present (none)
+#   bootstrap       wait-for bootstrap-complete, drop bootstrap from NLB/HAProxy, delete its stack
 #   install         approve pending CSRs every 30 s in the background, wait-for install-complete
 #                   (timeout), then *.apps in each zone the script owns: a Route 53 lookup first,
 #                   and an existing record is kept when ingress_dns_management_policy is Managed
 #                   (the ingress operator wrote it: the private zone carries the installer's tags,
 #                   or aws_private_zone_id/aws_public_zone_id name the zone); written otherwise
-#                   (record missing, or Unmanaged: ISO-F) (README "Order" step 9, apps.sh)
-#   verify          clusteroperators, node counts, target-group health
+#                   (record missing, or Unmanaged: ISO-F); platform none writes dual-address A
+#                   records because its ingress operator does not manage DNS (README "Order" step 9)
+#   verify          clusteroperators and node counts; target-group health for platform aws
 #   teardown        destroy cluster, stacks in reverse, bucket, DNS, local ignition dir, leftover
 #                   check. Skipped with --keep (the run says so); also run with --teardown-only. A --yes run reaches
 #                   it through the EXIT/INT/TERM trap, also after a failed stage, unless --keep or
@@ -63,7 +66,7 @@ c2s=$here/../cloudformation
 repo=$(cd "$here/.." && pwd)
 playbooks=$repo/playbooks
 
-usage() { sed -n '2,41p' "$0"; }
+usage() { sed -n '2,45p' "$0"; }
 
 # ---------------------------------------------------------------- options
 vars_file=""
@@ -116,6 +119,9 @@ ssh_key_file=$(vget ssh_key_file)
 aws_private_zone_id=$(vget aws_private_zone_id)
 aws_public_zone_id=$(vget aws_public_zone_id)
 openshift_install=$(vget openshift_install openshift-install)
+ocp_platform=$(vget ocp_platform aws)
+cf_stack_lb=$(vget cf_stack_lb "$infrastructure_id-lb")
+lb_external_address_mode=$(vget lb_external_address_mode none | tr '[:upper:]' '[:lower:]')
 # cf_existing_vpc (A32): no 01 stack; vpc_id names the VPC (the playbooks also take private_subnet_ids,
 # public_subnet_ids for External, and vpc_cidr; their preflight checks them).
 case $(vget cf_existing_vpc false | tr "[:upper:]" "[:lower:]") in
@@ -378,6 +384,26 @@ alias_record() { # alias_record <zone-id> <record-name> <lb-zone-id> <lb-dns>
   echo "record: $2 -> alias $dns (zone $zone)"
 }
 
+a_record() { # a_record <zone-id> <record-name> <ip-0> <ip-1>: a dual-address TTL-60 record
+  local zone=$1 name=$2 ip0=$3 ip1=$4 batch
+  batch=$(jq -nc --arg name "$name" --arg ip0 "$ip0" --arg ip1 "$ip1" \
+    '{Changes:[{Action:"UPSERT",ResourceRecordSet:{Name:$name,Type:"A",TTL:60,
+      ResourceRecords:[{Value:$ip0},{Value:$ip1}]}}]}') || return 1
+  run aws route53 change-resource-record-sets --hosted-zone-id "$zone" --change-batch "$batch" || return 1
+  echo "record: $name -> $ip0, $ip1 (TTL 60, zone $zone)"
+}
+
+usable_ip_pair() { # usable_ip_pair <ip-0> <ip-1>: CloudFormation --output text may say None
+  [ -n "$1" ] && [ -n "$2" ] && [ "$1" != None ] && [ "$2" != None ] && \
+    [ "$1" != null ] && [ "$2" != null ]
+}
+
+manual_a_record() { # manual_a_record <name> <reason> [ip-0] [ip-1]
+  local name=$1 reason=$2 ip0=${3:-<lb-0-public-ip>} ip1=${4:-<lb-1-public-ip>}
+  usable_ip_pair "$ip0" "$ip1" || { ip0='<lb-0-public-ip>'; ip1='<lb-1-public-ip>'; }
+  echo "manual DNS required ($reason): create TTL 60 A record $name with $ip0 and $ip1"
+}
+
 apps_record() { # apps_record <zone-id> <lb-zone-id> <lb-dns>: *.apps, unless the operator wrote it
   # A 2026-12-09 run showed the ingress operator creates *.apps itself when the private zone carries
   # the installer's tags (stage_dns sets them) or aws_private_zone_id/aws_public_zone_id name the
@@ -458,8 +484,9 @@ kill_csr_loop() {
   fi
 }
 
-find_zones() { # find_zones [required]: restore IDs for resumed stages and teardown-only runs
-  local required=${1:-false} found
+find_zones() { # find_zones [private-required] [public-required]: restore IDs for resume/teardown
+  local required=${1:-false} public_required found
+  public_required=${2:-$required}
   if [ -z "$priv_zone" ]; then
     if [ -n "$aws_private_zone_id" ]; then
       priv_zone=${aws_private_zone_id#/hostedzone/}
@@ -497,7 +524,7 @@ find_zones() { # find_zones [required]: restore IDs for resumed stages and teard
     echo "FAIL private hosted zone for $dom was not found; run the dns stage or set aws_private_zone_id" >&2
     return 1
   fi
-  if $required && [ "$publish" = external ] && [ -z "$pub_zone" ]; then
+  if $public_required && [ "$publish" = external ] && [ -z "$pub_zone" ]; then
     echo "FAIL public hosted zone for $ocp_base_domain was not found; set aws_public_zone_id" >&2
     return 1
   fi
@@ -559,21 +586,25 @@ stage_vpc() {
 
 stage_infra_security() {
   preflight || return 1
-  cfn_create "$infrastructure_id-infra" 02_cluster_infra.yaml || return 1
+  if [ "$ocp_platform" = none ]; then
+    cfn_create "$cf_stack_lb" lb-haproxy.yaml || return 1
+  else
+    cfn_create "$infrastructure_id-infra" 02_cluster_infra.yaml || return 1
+  fi
   if $existing_sgs; then
     # A30: the master/worker security groups already exist (cf_existing_security_groups); 04-06
     # take their IDs from the variables, so there is no 03 stack and nothing to delete later.
     echo "existing security groups $master_sg_id, $worker_sg_id (cf_existing_security_groups): no $infrastructure_id-security stack"
     return 0
   fi
-  # 03's parameter file is only written once 02 exists (the NLB security group outputs), so run
-  # the preflight again between the two stacks.
+  # 03's parameter file is only written once the selected load balancer exists, so run the
+  # preflight again between the two stacks (02 NLB SG outputs, or the HAProxy LB SG output).
   preflight || return 1
   cfn_create "$infrastructure_id-security" 03_cluster_security.yaml
 }
 
 stage_dns() {
-  local int_dns int_zid ext_dns ext_zid
+  local int_dns int_zid ext_dns ext_zid lb0_private lb1_private lb0_public lb1_public
   # Private zone: use aws_private_zone_id when given, else create one in the VPC, tagged the way
   # the installer expects to find it (dns.sh: Name=<infra>-int, kubernetes.io/cluster/<infra>=owned).
   if [ -n "$aws_private_zone_id" ]; then
@@ -599,14 +630,37 @@ stage_dns() {
       --add-tags "Key=Name,Value=$infrastructure_id-int" \
       "Key=kubernetes.io/cluster/$infrastructure_id,Value=owned"
   fi
-  # Alias api-int and api to the internal NLB (02's outputs, dns.sh).
-  int_dns=$(out "$infrastructure_id-infra" InternalApiLoadBalancerDnsName)
-  int_zid=$(out "$infrastructure_id-infra" InternalApiLoadBalancerHostedZoneId)
-  alias_record "$priv_zone" "api-int.$dom" "$int_zid" "$int_dns" || return 1
-  alias_record "$priv_zone" "api.$dom" "$int_zid" "$int_dns" || return 1
+  if [ "$ocp_platform" = none ]; then
+    lb0_private=$(out "$cf_stack_lb" Lb0PrivateIp)
+    lb1_private=$(out "$cf_stack_lb" Lb1PrivateIp)
+    a_record "$priv_zone" "api-int.$dom" "$lb0_private" "$lb1_private" || return 1
+    a_record "$priv_zone" "api.$dom" "$lb0_private" "$lb1_private" || return 1
+  else
+    # Alias api-int and api to the internal NLB (02's outputs, dns.sh).
+    int_dns=$(out "$infrastructure_id-infra" InternalApiLoadBalancerDnsName)
+    int_zid=$(out "$infrastructure_id-infra" InternalApiLoadBalancerHostedZoneId)
+    alias_record "$priv_zone" "api-int.$dom" "$int_zid" "$int_dns" || return 1
+    alias_record "$priv_zone" "api.$dom" "$int_zid" "$int_dns" || return 1
+  fi
   # External: api in the public zone (aws_public_zone_id, or the zone serving ocp_base_domain)
   # to the external NLB.
   if [ "$publish" = external ]; then
+    if [ "$ocp_platform" = none ]; then
+      find_zones false false
+      [ -n "$aws_public_zone_id" ] && echo "public zone: $pub_zone (aws_public_zone_id)"
+      lb0_public=$(out "$cf_stack_lb" Lb0PublicIp)
+      lb1_public=$(out "$cf_stack_lb" Lb1PublicIp)
+      if [ "$lb_external_address_mode" = eip ] && usable_ip_pair "$lb0_public" "$lb1_public"; then
+        if [ -n "$pub_zone" ]; then
+          a_record "$pub_zone" "api.$dom" "$lb0_public" "$lb1_public" || return 1
+        else
+          manual_a_record "api.$dom" "no public hosted zone found" "$lb0_public" "$lb1_public"
+        fi
+      else
+        manual_a_record "api.$dom" "the HAProxy stack has no public IP pair"
+      fi
+      return 0
+    fi
     find_zones true || return 1
     [ -n "$aws_public_zone_id" ] && echo "public zone: $pub_zone (aws_public_zone_id)"
     ext_dns=$(out "$infrastructure_id-infra" ExternalApiLoadBalancerDnsName)
@@ -645,24 +699,36 @@ stage_nodes() {
     cfn_create "$infrastructure_id-bootstrap" 04_cluster_bootstrap.yaml || return 1
     cfn_create "$infrastructure_id-masters" 05_cluster_master_nodes.yaml || return 1
   fi
-  run_in "$playbooks" ansible-playbook cloudformation_targets.yaml -i "$inventory" -e @"$vars_file" || return 1
+  if [ "$ocp_platform" != none ]; then
+    run_in "$playbooks" ansible-playbook cloudformation_targets.yaml -i "$inventory" -e @"$vars_file" || return 1
+  fi
   # One 06 stack per worker parameter file the preflight wrote (docs require at least two).
   local s
   while read -r s; do
     cfn_create "$s" 06_cluster_worker_node.yaml || return 1
   done < <(worker_stacks)
+  if [ "$ocp_platform" = none ]; then
+    run_in "$playbooks" ansible-playbook -i "$inventory" haproxy_config.yaml \
+      -e @"$vars_file" -e haproxy_bootstrap=present || return 1
+  fi
 }
 
 stage_bootstrap() {
   run timeout 60m "$openshift_install" wait-for bootstrap-complete --dir "$ign_dir" || return 1
   # Drop the bootstrap from the target groups, then delete its stack (README step 8).
-  run_in "$playbooks" ansible-playbook cloudformation_targets.yaml -i "$inventory" \
-    -e @"$vars_file" -e cf_targets_bootstrap_state=absent || return 1
+  if [ "$ocp_platform" = none ]; then
+    run_in "$playbooks" ansible-playbook -i "$inventory" haproxy_config.yaml \
+      -e @"$vars_file" -e haproxy_bootstrap=absent || return 1
+  else
+    run_in "$playbooks" ansible-playbook cloudformation_targets.yaml -i "$inventory" \
+      -e @"$vars_file" -e cf_targets_bootstrap_state=absent || return 1
+  fi
   cfn_delete "$infrastructure_id-bootstrap"
 }
 
 stage_install() {
-  find_zones true || return 1
+  if [ "$ocp_platform" = none ]; then find_zones true false || return 1
+  else find_zones true || return 1; fi
   # Approve pending CSRs every 30 s in the background until install-complete; killed below and in
   # the cleanup trap. Its output goes to csrs.log through the same redaction.
   if $yes; then
@@ -690,7 +756,28 @@ stage_install() {
   # install-complete. Only the zones this script owns (aws_private_zone_id / aws_public_zone_id name
   # the caller's zones, where the ingress operator manages *.apps itself), and even there the
   # operator may have written the record already (a 2026-12-09 run): apps_record looks before writing.
-  local router_dns router_zid
+  local router_dns router_zid lb0_private lb1_private lb0_public lb1_public
+  if [ "$ocp_platform" = none ]; then
+    lb0_private=$(out "$cf_stack_lb" Lb0PrivateIp)
+    lb1_private=$(out "$cf_stack_lb" Lb1PrivateIp)
+    # platform none uses HostNetwork ingress and its operator does not manage Route 53. The
+    # operator-managed-record guard in apps_record remains unchanged for the platform-aws path.
+    a_record "$priv_zone" "*.apps.$dom" "$lb0_private" "$lb1_private" || return 1
+    if [ "$publish" = external ]; then
+      lb0_public=$(out "$cf_stack_lb" Lb0PublicIp)
+      lb1_public=$(out "$cf_stack_lb" Lb1PublicIp)
+      if [ "$lb_external_address_mode" = eip ] && usable_ip_pair "$lb0_public" "$lb1_public"; then
+        if [ -n "$pub_zone" ]; then
+          a_record "$pub_zone" "*.apps.$dom" "$lb0_public" "$lb1_public" || return 1
+        else
+          manual_a_record "*.apps.$dom" "no public hosted zone found" "$lb0_public" "$lb1_public"
+        fi
+      else
+        manual_a_record "*.apps.$dom" "the HAProxy stack has no public IP pair"
+      fi
+    fi
+    return 0
+  fi
   if $yes; then
     router_dns=$(oc -n openshift-ingress get svc router-default \
       -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
@@ -720,8 +807,12 @@ stage_install() {
 stage_verify() {
   run env KUBECONFIG="$ign_dir/auth/kubeconfig" oc get clusteroperators
   run env KUBECONFIG="$ign_dir/auth/kubeconfig" oc get nodes
-  $yes || dry aws elbv2 describe-target-health --target-group-arn "<02-output-arn>" \
-    --query 'TargetHealthDescriptions[].TargetHealth.State'
+  if [ "$ocp_platform" = none ]; then
+    echo "verify: platform none has no ELB target groups; HAProxy health checks cover node backends"
+  else
+    $yes || dry aws elbv2 describe-target-health --target-group-arn "<02-output-arn>" \
+      --query 'TargetHealthDescriptions[].TargetHealth.State'
+  fi
   $yes || return 0
   local bad m_ready w_ready k arn unhealthy
   bad=$(oc get clusteroperators -o json | jq '[.items[] | select(
@@ -736,6 +827,7 @@ stage_verify() {
   w_ready=$(oc get nodes -l node-role.kubernetes.io/worker --no-headers 2>/dev/null \
     | awk '$2=="Ready" {n++} END {print n+0}')
   check "worker nodes Ready" "$worker_count" "$w_ready"
+  [ "$ocp_platform" = none ] && return 0
   # Target groups from 02's outputs, every target healthy (tg.sh). The external API group only
   # exists with Publish=external.
   for k in InternalApiTargetGroupArn InternalServiceTargetGroupArn ExternalApiTargetGroupArn; do
@@ -757,7 +849,8 @@ stage_teardown() {
     run timeout 40m "$openshift_install" destroy cluster --dir "$ign_dir" \
       || echo "WARN: destroy cluster failed; the leftover check below reports what is left"
   fi
-  # 2. Stacks in reverse creation order (teardown.sh): workers, masters, security, infra, vpc, iam.
+  # 2. Stacks in reverse creation order. Platform none must delete 04-06, then 03, the HAProxy
+  #    stack, then 01 because 03 references the HAProxy security group.
   local s
   while read -r s; do cfn_delete "$s" || echo "WARN: $s not deleted"; done < <(worker_stacks)
   # -bootstrap too: a run that fails or stops before the bootstrap stage still has it.
@@ -771,7 +864,11 @@ stage_teardown() {
   else
     cfn_delete "$infrastructure_id-security" || echo "WARN: $infrastructure_id-security not deleted"
   fi
-  cfn_delete "$infrastructure_id-infra" || echo "WARN: $infrastructure_id-infra not deleted"
+  if [ "$ocp_platform" = none ]; then
+    cfn_delete "$cf_stack_lb" || echo "WARN: $cf_stack_lb not deleted"
+  else
+    cfn_delete "$infrastructure_id-infra" || echo "WARN: $infrastructure_id-infra not deleted"
+  fi
   # An existing VPC (cf_existing_vpc) belongs to someone else: never delete it.
   if $existing_vpc; then
     echo "kept: existing VPC $vpc_id (cf_existing_vpc)"
@@ -792,7 +889,8 @@ stage_teardown() {
   find_zones false
   ! $yes && [ -z "$aws_private_zone_id" ] && zone_created=true
   if [ -n "$priv_zone" ]; then
-    purge_records "$priv_zone" "$([ -z "$aws_private_zone_id" ] && echo yes || echo no)"
+    if [ "$ocp_platform" = none ]; then purge_records "$priv_zone" yes
+    else purge_records "$priv_zone" "$([ -z "$aws_private_zone_id" ] && echo yes || echo no)"; fi
     if $zone_created; then
       if ! $yes || aws route53 get-hosted-zone --id "$priv_zone" >/dev/null 2>&1; then
         run aws route53 delete-hosted-zone --id "$priv_zone" || echo "WARN: zone $priv_zone not deleted"
@@ -802,7 +900,8 @@ stage_teardown() {
     fi
   fi
   if [ "$publish" = external ] && [ -n "$pub_zone" ]; then
-    purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"
+    if [ "$ocp_platform" = none ]; then purge_records "$pub_zone" yes
+    else purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"; fi
   fi
   # 5. Remove every local secret generated for this cluster. A caller's SSH key outside
   #    mirror_base is never ours to delete.
