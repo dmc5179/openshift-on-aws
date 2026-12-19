@@ -174,8 +174,8 @@ case "$1 $2" in
   "cloudformation describe-stacks")
     case "$*" in
       *"OutputKey=='VpcId'"*) echo vpc-00000000000000001 ;;
-      *"OutputKey=='Lb0PrivateIp'"*) echo 10.0.0.10 ;;
-      *"OutputKey=='Lb1PrivateIp'"*) echo 10.0.0.11 ;;
+      *"OutputKey=='Lb0PrivateIp'"*) echo 10.0.0.10 ;; # gitleaks:allow (stub output key, not a secret)
+      *"OutputKey=='Lb1PrivateIp'"*) echo 10.0.0.11 ;; # gitleaks:allow (stub output key, not a secret)
       *"OutputKey=='Lb0PublicIp'"*)
         if [ "${NONE_PUBLIC_MODE:-none}" = eip ]; then echo 198.51.100.10; else echo None; fi ;;
       *"OutputKey=='Lb1PublicIp'"*)
