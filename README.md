@@ -20,6 +20,7 @@ targets are parameters and variables, not separate copies of the templates.
 | `variants/` | Settings for each target (`commercial`, `govcloud`, `c2s`, `outposts`): what to set and why. No template copies. |
 | `tests/` | Offline checks (`static.sh` runs cfn-lint for commercial, GovCloud and every ISO partition, plus yamllint, Ansible syntax checks and the offline tests), live runners (`aws-check.sh`, `stack-test.sh`, `install-test.sh`, `bastion.sh`) and the test plan, `tests/TESTING.md`. |
 | `disconnected_vpc/` | A test environment, not an OpenShift template: a VPC whose private subnets reach only the AWS endpoints OpenShift needs (no Red Hat, Quay or internet), with an optional bastion and Quay mirror registry. It simulates an air-gapped region in commercial AWS. |
+| `legacy/` | Older AWS templates from openshift4-disconnected (`no_api`, `govcloud`, `zero-natgateway`, `registry`, IAM roles), kept for reference only: unmaintained and not linted. See `legacy/README.md`. |
 
 ## Quick start
 
