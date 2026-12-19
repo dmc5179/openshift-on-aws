@@ -19,14 +19,16 @@ networking:
   serviceNetwork:
   - {{ service_network_cidr }}
 platform:
-{% if platform == 'vmware' %}
+{% if ocp_platform == 'none' %}
+  none: {}
+{% elif platform == 'vmware' %}
   vsphere:
     vcenter: {{ vcenter_hostname }}
     username: {{ vcenter_username }}
     password: {{ vcenter_password }}
     datacenter: {{ datacenter_name }}
     defaultDatastore: {{ datastore_name }}
-{% elif platform == 'aws' %}
+{% elif ocp_platform == 'aws' %}
   aws:
     region: '{{ aws_region }}'
     amiID: '{{ rhcos_ami_id }}'

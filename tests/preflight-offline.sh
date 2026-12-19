@@ -12,6 +12,8 @@ repo=$(cd "$here/.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fails=0
+mkdir -p "$work/ansible-local" "$work/ansible-remote"
+export ANSIBLE_LOCAL_TEMP="$work/ansible-local" ANSIBLE_REMOTE_TEMP="$work/ansible-remote"
 export ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_ROLES_PATH="$repo/playbooks/roles" ANSIBLE_NOCOLOR=1
 
 mkdir -p "$work/ign"
@@ -312,6 +314,60 @@ check "02 byte-identical with the flag off and false" same \
   "$(cmp -s "$work/flag-off/t1-infra.json" "$work/params/t1-infra.json" && echo same || echo different)"
 check "03 byte-identical with the flag off and false" same \
   "$(cmp -s "$work/flag-off/t1-security.json" "$work/params/t1-security.json" && echo same || echo different)"
+
+# The explicit default mode must produce the exact same complete parameter-file set.
+rm -rf "$work/nlb-golden"; cp -a "$work/params" "$work/nlb-golden"
+run "explicit nlb mode" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  '"ocp_platform":"aws","cf_load_balancer_mode":"nlb"')"
+check "explicit nlb parameter files byte-identical to the current default" same \
+  "$(diff -qr "$work/nlb-golden" "$work/params" >/dev/null && echo same || echo different)"
+
+echo "== Outposts / platform none"
+lb_subnets='{"subnets":[{"id":"subnet-aa","cidr_block":"10.0.1.0/24"},{"id":"subnet-bb","cidr_block":"10.0.2.0/24"}]}'
+none_vars='"ocp_platform":"none","cf_load_balancer_mode":"none","lb_ami_id":"ami-0123456789abcdef0",
+  "lb_key_name":"outposts-key","lb_subnet_ids":["subnet-aa","subnet-bb"],
+  "lb_private_ips":["10.0.1.10","10.0.2.10"],"cf_lb_subnets":'"$lb_subnets"',
+  "bootstrap_private_ip":"10.0.3.10","master_private_ips":["10.0.4.10","10.0.5.10","10.0.6.10"],
+  "worker_private_ips":["10.0.7.10","10.0.8.10","10.0.9.10"],"cf_placement_group_name":"t1-nodes"'
+stacks_none_pending=$(jq -c '.results += [{"cloudformation": {}}]' <<<"$stacks")
+stacks_none=$(jq -c '.results += [{"cloudformation": {"t1-lb": {"stack_outputs":
+  {"LbSecurityGroupId": "sg-0lb00000000000001"}}}}]' <<<"$stacks")
+
+run "none mode before lb stack exists" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none_pending" "$none_vars")"
+check "lb parameter file exists" yes "$([ -f "$work/params/t1-lb.json" ] && echo yes || echo no)"
+check "02 parameter file omitted" no "$([ -f "$work/params/t1-infra.json" ] && echo yes || echo no)"
+check "03 waits for lb output" no "$([ -f "$work/params/t1-security.json" ] && echo yes || echo no)"
+check "lb private IP passed" 10.0.2.10 "$(param t1-lb Lb1PrivateIp)"
+
+run "none mode after lb stack exists" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars")"
+check "03 gets the HAProxy security group" sg-0lb00000000000001 "$(param t1-security LoadBalancerSecurityGroupId)"
+check "04 fixed IP" 10.0.3.10 "$(param t1-bootstrap BootstrapPrivateIp)"
+check "04 root volume type" gp3 "$(param t1-bootstrap RootVolumeType)"
+check "05 fixed master IP" 10.0.5.10 "$(param t1-masters Master1PrivateIp)"
+check "05 placement group" t1-nodes "$(param t1-masters PlacementGroupName)"
+check "06 fixed worker IP" 10.0.9.10 "$(param t1-worker-2 WorkerPrivateIp)"
+check "06 placement group" t1-nodes "$(param t1-worker-0 PlacementGroupName)"
+
+run "none mode Outpost and local gateway inputs" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"aws_outpost_arn\":\"arn:aws:outposts:us-east-1:123456789012:outpost/op-1\",
+  \"aws_availability_zone\":\"us-east-1a\",\"aws_local_gateway_id\":\"lgw-1\",
+  \"aws_local_gateway_route_table_id\":\"lgw-rtb-1\",\"aws_onprem_cidrs\":[\"192.0.2.0/24\"]")"
+check "01 OutpostArn" arn:aws:outposts:us-east-1:123456789012:outpost/op-1 "$(param t1-vpc OutpostArn)"
+check "01 AvailabilityZone" us-east-1a "$(param t1-vpc AvailabilityZone)"
+check "01 LocalGatewayId" lgw-1 "$(param t1-vpc LocalGatewayId)"
+check "01 LocalGatewayRouteTableId" lgw-rtb-1 "$(param t1-vpc LocalGatewayRouteTableId)"
+check "01 OnPremCidrs" 192.0.2.0/24 "$(param t1-vpc OnPremCidrs)"
+
+run "none mode missing lb_ami_id fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"lb_ami_id\":\"\"")" "Check the platform-none load balancer variables"
+run "none mode duplicate fixed IP fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"bootstrap_private_ip\":\"10.0.1.10\"")" "Validate platform-none fixed IPv4 addresses"
+run "none mode IP outside its subnet fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none" "$none_vars,\"lb_private_ips\":[\"10.99.1.10\",\"10.0.2.10\"]")" "Validate platform-none fixed IPv4 addresses"
+run "none load-balancer mode with platform aws fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks" '"ocp_platform":"aws","cf_load_balancer_mode":"none"')" "Check the cluster variables"
 
 echo "failures: $fails"
 exit "$fails"

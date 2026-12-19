@@ -12,6 +12,11 @@ aws_region: 'us-iso-east-1'
 # region CA. false turns verification off (trusts any certificate).
 aws_ssl_enabled: true
 
+# Outposts / platform none: use EC2 through CloudFormation, but do not configure the OpenShift AWS
+# cloud platform or create NLBs. The provision role enforces this pairing.
+#ocp_platform: none
+#cf_load_balancer_mode: none
+
 # Required: the RHCOS AMI in aws_region. ISO regions have no Red Hat published AMI, so build or copy
 # one into the region; AMI IDs differ per region, so there is no list here. Used for install-config
 # amiID and the CloudFormation RhcosAmi (04-06). The CloudFormation preflight checks that the region
@@ -79,6 +84,27 @@ infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack and the 
 #aws_nlb_security_groups: false           # true: security groups on the API NLBs (02 NlbSecurityGroups); turning it on for an existing cluster replaces the NLBs
 #cf_bootstrap_ignition_location: 's3://<bucket>/bootstrap.ign'
 #cf_targets_bootstrap_state: present      # absent after bootstrap completes
+
+# Outposts / platform none. Empty values preserve the normal platform aws + NLB path byte-for-byte.
+#cf_stack_lb: '{{ infrastructure_id }}-lb'
+#aws_outpost_arn: 'arn:<partition>:outposts:<region>:<account>:outpost/<id>'
+#aws_availability_zone: '<outpost-parent-az>'
+#aws_local_gateway_id: 'lgw-...'
+#aws_local_gateway_route_table_id: 'lgw-rtb-...'
+#aws_onprem_cidrs: ['192.0.2.0/24']       # at most three
+#lb_ami_id: 'ami-...'                     # RHEL 9 with HAProxy installed or repository access
+#lb_instance_type: m6i.large
+#lb_key_name: '<key-pair-name>'
+#lb_subnet_ids: ['subnet-...', 'subnet-...']
+#lb_private_ips: ['10.0.1.10', '10.0.2.10']
+#lb_external_address_mode: none           # none or eip
+#external_ingress_allowed_cidr: ''        # External publish: clients for 80/443
+#internal_client_cidr: ''                 # optional extra client CIDR for 6443/80/443
+#lb_create_placement_group: true
+#bootstrap_private_ip: ''
+#master_private_ips: []                   # empty or exactly three
+#worker_private_ips: []                   # empty or one per worker
+#cf_placement_group_name: ''              # 05/06 PlacementGroupName
 
 # The preflight checks each type in every AZ used. Bootstrap needs 4 vCPU and 16 GB.
 ec2_instance_type:

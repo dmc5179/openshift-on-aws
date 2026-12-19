@@ -33,9 +33,10 @@
     stack_name: '{{ item }}'
     region: '{{ aws_region }}'
     validate_certs: '{{ aws_ssl_enabled | default(true) }}'
-  # 02 too only when aws_nlb_security_groups: 03 then needs its NLB security group IDs.
+  # The selected load-balancer stack is read only when 03 needs its security-group output.
   loop: "{{ [cf_stack_vpc, cf_stack_security]
-            + ([cf_stack_infra] if aws_nlb_security_groups | bool else []) }}"
+            + ([cf_stack_infra] if aws_nlb_security_groups | bool else [])
+            + ([cf_stack_lb] if cf_load_balancer_mode == 'none' else []) }}"
   register: cf_existing
   tags: [aws_api]
 
@@ -60,7 +61,11 @@
     # in the loop above otherwise, so this is always empty then; a missing 02 stack or one created
     # with NlbSecurityGroups=no leaves it empty too).
     cf_infra: >-
-      {{ (cf_existing.results[2].cloudformation[cf_stack_infra] | default({})).stack_outputs | default({}) }}
+      {{ (cf_existing.results[2].cloudformation[cf_stack_infra] | default({})).stack_outputs | default({})
+         if aws_nlb_security_groups | bool else {} }}
+    cf_lb: >-
+      {{ (cf_existing.results[2].cloudformation[cf_stack_lb] | default({})).stack_outputs | default({})
+         if cf_load_balancer_mode == 'none' else {} }}
     cf_ca: >-
       {{ ((cf_master_ign.content | b64decode | from_json).ignition.security.tls.certificateAuthorities[0].source)
          if cf_master_ign.content is defined else '' }}
@@ -82,8 +87,10 @@
     # aws_nlb_security_groups: 03 needs the NLB security group IDs 02 outputs, which only exist when
     # the 02 stack was created with NlbSecurityGroups=yes, so until then 03 stays pending.
     cf_lbsg_pending: >-
-      {{ aws_nlb_security_groups | bool
-         and (cf_infra.InternalLbSecurityGroupId | default('')) | length == 0 }}
+      {{ (aws_nlb_security_groups | bool
+          and (cf_infra.InternalLbSecurityGroupId | default('')) | length == 0)
+         or (cf_load_balancer_mode == 'none'
+             and (cf_lb.LbSecurityGroupId | default('')) | length == 0) }}
     cf_vpc_ready: "{{ 'yes' if cf_private | length > 0 else 'no' }}"
     cf_nodes_ready: >-
       {{ 'yes' if (cf_private | length > 0 and cf_sec | length > 0 and cf_ca | length > 0
@@ -105,6 +112,17 @@
       {{ ({'InternalLbSecurityGroupId': cf_infra.InternalLbSecurityGroupId | default(''),
            'ExternalLbSecurityGroupId': cf_infra.ExternalLbSecurityGroupId | default('')})
          if aws_nlb_security_groups | bool else {} }}
+    haproxy_sg_03: >-
+      {{ {'LoadBalancerSecurityGroupId': cf_lb.LbSecurityGroupId | default('')}
+         if cf_load_balancer_mode == 'none' else {} }}
+    outpost_01: >-
+      {{ {}
+         | combine({'OutpostArn': aws_outpost_arn} if aws_outpost_arn | length > 0 else {})
+         | combine({'AvailabilityZone': aws_availability_zone} if aws_availability_zone | length > 0 else {})
+         | combine({'LocalGatewayId': aws_local_gateway_id} if aws_local_gateway_id | length > 0 else {})
+         | combine({'LocalGatewayRouteTableId': aws_local_gateway_route_table_id}
+                   if aws_local_gateway_route_table_id | length > 0 else {})
+         | combine({'OnPremCidrs': aws_onprem_cidrs | join(',')} if aws_onprem_cidrs | length > 0 else {}) }}
     # Templates whose inputs come from the variables instead of a stack: 01 (cf_existing_vpc),
     # 03 (cf_existing_security_groups, A30).
     cf_skipped: >-
@@ -124,7 +142,7 @@
           'CreateElbEndpoint': 'yes' if cf_create_elb_endpoint | bool else 'no',
           'CreateStsEndpoint': 'yes' if cf_create_sts_endpoint | bool else 'no',
           'VpcEndpointServicePrefix': cf_vpc_endpoint_service_prefix,
-          'CreateNetworkAcl': 'yes' if cf_create_network_acl | bool else 'no'}) }}"
+          'CreateNetworkAcl': 'yes' if cf_create_network_acl | bool else 'no'}, outpost_01) }}"
       - name: '{{ cf_stack_infra }}'
         template: 02_cluster_infra.yaml
         ready: '{{ cf_vpc_ready }}'
@@ -135,19 +153,45 @@
           'PublicSubnets': cf_public | join(',') if cf_publish == 'external' else '',
           'Publish': cf_publish},
           nlb_sg_02) }}"
+      - name: '{{ cf_stack_lb }}'
+        template: lb-haproxy.yaml
+        ready: '{{ cf_vpc_ready }}'
+        pending: 'needs stack {{ cf_stack_vpc }}'
+        params: "{{ common | combine({
+          'VpcId': cf_vpc.VpcId | default(''),
+          'VpcCidr': vpc_cidr,
+          'Lb0Subnet': lb_subnet_ids[0] | default(''),
+          'Lb1Subnet': lb_subnet_ids[1] | default(''),
+          'Lb0PrivateIp': lb_private_ips[0] | default(''),
+          'Lb1PrivateIp': lb_private_ips[1] | default(''),
+          'LbAmiId': lb_ami_id,
+          'LbInstanceType': lb_instance_type,
+          'LbKeyName': lb_key_name,
+          'LbRootVolumeType': cf_root_volume_type,
+          'MetadataHttpTokens': cf_metadata_http_tokens,
+          'SshAllowedCidr': vpc_cidr,
+          'InternalClientCidr': internal_client_cidr,
+          'Publish': cf_publish,
+          'ExternalApiAllowedCidr': external_api_allowed_cidr,
+          'ExternalIngressAllowedCidr': external_ingress_allowed_cidr,
+          'ExternalAddressMode': lb_external_address_mode,
+          'CreatePlacementGroup': 'yes' if lb_create_placement_group | bool else 'no'}) }}"
       - name: '{{ cf_stack_security }}'
         template: 03_cluster_security.yaml
         ready: "{{ 'no' if cf_lbsg_pending | bool else cf_vpc_ready }}"
         pending: "{{ 'needs stack ' ~ cf_stack_infra
             ~ ' created with NlbSecurityGroups=yes (aws_nlb_security_groups): 03 needs its'
             ~ ' InternalLbSecurityGroupId/ExternalLbSecurityGroupId outputs'
-            if cf_lbsg_pending | bool else 'needs stack ' ~ cf_stack_vpc }}"
+            if aws_nlb_security_groups | bool and cf_lbsg_pending | bool
+            else ('needs stack ' ~ cf_stack_lb ~ ': 03 needs its LbSecurityGroupId output'
+                  if cf_load_balancer_mode == 'none' and cf_lbsg_pending | bool
+                  else 'needs stack ' ~ cf_stack_vpc) }}"
         params: "{{ common | combine({
           'VpcCidr': vpc_cidr,
           'VpcId': cf_vpc.VpcId | default(''),
           'Publish': cf_publish,
           'ExternalApiAllowedCidr': external_api_allowed_cidr if cf_publish == 'external' else ''},
-          nlb_sg_03) }}"
+          nlb_sg_03, haproxy_sg_03) }}"
       - name: '{{ cf_stack_bootstrap }}'
         template: 04_cluster_bootstrap.yaml
         ready: >-
@@ -165,7 +209,9 @@
           'VpcId': cf_vpc.VpcId | default(''),
           'IgnitionLocation': cf_bootstrap_ignition_location,
           'RegionCertificateAuthority': cf_region_ca_url,
-          'MetadataHttpTokens': cf_metadata_http_tokens}) }}"
+          'MetadataHttpTokens': cf_metadata_http_tokens}
+          | combine({'BootstrapPrivateIp': bootstrap_private_ip} if bootstrap_private_ip | length > 0 else {})
+          | combine({'RootVolumeType': cf_root_volume_type} if cf_load_balancer_mode == 'none' else {})) }}"
       - name: '{{ cf_stack_masters }}'
         template: 05_cluster_master_nodes.yaml
         ready: '{{ cf_nodes_ready }}'
@@ -181,9 +227,16 @@
           'MasterInstanceProfileName': cf_instance_profiles.master,
           'MasterInstanceType': ec2_instance_type.master,
           'RootVolumeType': cf_root_volume_type,
-          'MetadataHttpTokens': cf_metadata_http_tokens}) }}"
+          'MetadataHttpTokens': cf_metadata_http_tokens}
+          | combine({'Master0PrivateIp': master_private_ips[0]} if master_private_ips | length > 0 else {})
+          | combine({'Master1PrivateIp': master_private_ips[1]} if master_private_ips | length > 1 else {})
+          | combine({'Master2PrivateIp': master_private_ips[2]} if master_private_ips | length > 2 else {})
+          | combine({'PlacementGroupName': cf_placement_group_name}
+                    if cf_placement_group_name | length > 0 else {})) }}"
   ansible.builtin.set_fact:
-    cf_param_sets: "{{ stacks | rejectattr('template', 'in', cf_skipped) | list }}"
+    cf_param_sets: >-
+      {{ stacks | rejectattr('template', 'in', cf_skipped +
+         (['02_cluster_infra.yaml'] if cf_load_balancer_mode == 'none' else ['lb-haproxy.yaml'])) | list }}
 
 # A23: one 06 stack per compute machine, at least two, spread over the private subnets.
 - name: Add a parameter set per compute machine (06)
@@ -204,7 +257,11 @@
             'WorkerInstanceProfileName': cf_instance_profiles.worker,
             'WorkerInstanceType': ec2_instance_type.worker,
             'RootVolumeType': cf_root_volume_type,
-            'MetadataHttpTokens': cf_metadata_http_tokens})}] }}
+            'MetadataHttpTokens': cf_metadata_http_tokens}
+            | combine({'WorkerPrivateIp': worker_private_ips[item]}
+                      if worker_private_ips | length > item else {})
+            | combine({'PlacementGroupName': cf_placement_group_name}
+                      if cf_placement_group_name | length > 0 else {}))}] }}
   loop: "{{ range(worker_count | int) | list }}"
 
 - name: Write the parameter files

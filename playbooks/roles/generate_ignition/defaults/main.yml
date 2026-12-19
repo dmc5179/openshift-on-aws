@@ -38,8 +38,9 @@ fips_enabled: false
 # This generally includes a certificate for the disconnected docker registry
 certificate_bundle: '/etc/pki/tls/certs/registry.crt'
 
-# none, vmware, aws, azure, gcp
-platform: none
+# Canonical platform selector. `platform` remains an alias for existing inventories.
+platform: aws
+ocp_platform: "{{ platform }}"
 
 cluster_network_cidr: '10.128.0.0/14'
 cluster_network_prefix: 23
@@ -135,7 +136,7 @@ additional_cas: ''
 # copies the same bundle, as the installer does itself for installer_secret_region_partitions.
 # Double-quoted so YAML turns \n into a newline before Jinja sees it (in a folded scalar it stays literal).
 install_trust_bundle: "{{ (([slurped_registry_ca_bundle_b64.content | b64decode | trim] if private_registry | bool else [])
-  + ([region_ca | trim] if platform == 'aws' and region_ca | trim | length > 0 else [])
+  + ([region_ca | trim] if ocp_platform == 'aws' and region_ca | trim | length > 0 else [])
   + ([additional_cas | trim] if additional_cas | trim | length > 0 else [])) | join('\n') }}"
 
 # Default IngressController DNS policy (Managed or Unmanaged). Unmanaged keeps the ingress operator from
