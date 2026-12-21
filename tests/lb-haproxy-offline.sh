@@ -67,6 +67,11 @@ check_cmd "LB metadata requires IMDSv2 with hop limit one" \
   yq -e '(.Parameters.MetadataHttpTokens.Default == "required") and
     (.Resources.LbLaunchTemplate.Properties.LaunchTemplateData.MetadataOptions.HttpPutResponseHopLimit == 1)' "$template"
 
+check_cmd "placement group spread level is a parameter (host on Outposts, rack in a Region)" \
+  yq -e '((.Resources.LbPlacementGroup.Properties.SpreadLevel | tag) == "!Ref") and
+    (.Resources.LbPlacementGroup.Properties.SpreadLevel == "PlacementSpreadLevel") and
+    ((.Parameters.PlacementSpreadLevel.AllowedValues | join(",")) == "host,rack")' "$template"
+
 check_cmd "both EIPs are conditional on UseEips" \
   yq -e '([.Resources[] | select(.Type == "AWS::EC2::EIP")] | length == 2) and
     (.Resources.Lb0Eip.Condition == "UseEips") and (.Resources.Lb1Eip.Condition == "UseEips")' "$template"

@@ -179,7 +179,8 @@
           'ExternalApiAllowedCidr': external_api_allowed_cidr,
           'ExternalIngressAllowedCidr': external_ingress_allowed_cidr,
           'ExternalAddressMode': lb_external_address_mode,
-          'CreatePlacementGroup': 'yes' if lb_create_placement_group | bool else 'no'},
+          'CreatePlacementGroup': 'yes' if lb_create_placement_group | bool else 'no',
+          'PlacementSpreadLevel': lb_placement_spread_level},
           existing_sg_lb) }}"
       - name: '{{ cf_stack_security }}'
         template: 03_cluster_security.yaml

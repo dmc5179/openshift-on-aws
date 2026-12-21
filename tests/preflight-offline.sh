@@ -342,6 +342,11 @@ check "03 waits for lb output" no "$([ -f "$work/params/t1-security.json" ] && e
 check "lb private IP passed" 10.0.2.10 "$(param t1-lb Lb1PrivateIp)"
 check "HAProxy SSH CIDR defaults to vpc_cidr" 10.0.0.0/16 "$(param t1-lb SshAllowedCidr)"
 check "HAProxy IMDS requires tokens" required "$(param t1-lb MetadataHttpTokens)"
+check "HAProxy spread level is rack in a Region" rack "$(param t1-lb PlacementSpreadLevel)"
+
+run "none mode on an Outpost" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
+  "$stacks_none_pending" "$none_vars,\"aws_outpost_arn\":\"arn:aws:outposts:us-east-2:111122223333:outpost/op-0123456789abcdef0\",\"aws_availability_zone\":\"us-east-2a\"")"
+check "HAProxy spread level is host on an Outpost" host "$(param t1-lb PlacementSpreadLevel)"
 
 run "none mode SSH CIDR override" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" \
   "$stacks_none_pending" "$none_vars,\"ssh_allowed_cidr\":\"192.0.2.0/24\"")"
