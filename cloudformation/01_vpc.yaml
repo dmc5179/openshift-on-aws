@@ -59,7 +59,8 @@ Parameters:
   OnPremCidrs:
     Default: ""
     Description: >-
-      Up to three on-premises IPv4 CIDRs to route through LocalGatewayId. Empty entries are ignored.
+      Up to three on-premises IPv4 CIDRs to route through LocalGatewayId. Empty entries and any beyond the third
+      are ignored (Rules cannot count list items; the Ansible preflight rejects more than three).
     Type: CommaDelimitedList
 
   SubnetBits:
@@ -229,12 +230,6 @@ Rules:
         - !Not [!Equals ['', !Ref LocalGatewayId]]
         - !Not [!Equals ['', !Ref LocalGatewayRouteTableId]]
       AssertDescription: LocalGatewayId and LocalGatewayRouteTableId must either both be set or both be empty.
-  AtMostThreeOnPremCidrs:
-    Assertions:
-    - Assert: !Equals
-      - ''
-      - !Select [3, !Split [',', !Join [',', [!Join [',', !Ref OnPremCidrs], '', '', '']]]]
-      AssertDescription: OnPremCidrs accepts at most three CIDRs.
 
 Conditions:
   HasAvailabilityZone: !Not [!Equals ['', !Ref AvailabilityZone]]
