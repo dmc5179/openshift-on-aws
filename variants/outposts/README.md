@@ -175,6 +175,35 @@ Without `--yes`, the command prints this complete sequence without calling AWS, 
 the installer. A resumed `--from` run and `--teardown-only` use `cf_stack_lb` and rediscover hosted
 zones the same way as a full run.
 
+## Checking a real rack
+
+Before installing, ask an operator with access to the rack to run the read-only inventory and send
+back its output:
+
+```console
+tests/outposts-readonly-check.sh --region <parent-region> \
+  --outpost <outpost-arn-or-id> --vpc <vpc-id> --out outposts-check.txt
+```
+
+The default instance-type request is `m6i.large,m5.xlarge,m5.2xlarge`; override it with
+`--instance-types` to match the intended control-plane, worker, and HAProxy sizes. `--only r3,r7`
+runs selected checks, and `--help` prints the complete invocation.
+
+The script makes only STS `get-caller-identity`, Outposts `get-*`, and EC2 `describe-*` calls. It
+filters responses locally with `jq`, masks every 12-digit account ID, omits names and tags, and
+prints only customer-network prefix lengths rather than VIF addresses. A failed API call is masked,
+the remaining checks still run, and the final status is nonzero if any check failed. Review subnet
+CIDRs, Outpost/local-gateway/VPC IDs, and instance types before sharing if those identifiers are
+sensitive in the receiving environment.
+
+R4 reports gp2/gp3 types observed on existing rack volumes because AWS has no read-only API for
+unallocated EBS type capability. `describe-volumes` also has no `outpost-arn` request filter, so the
+script limits the response to gp2/gp3 in the parent AZ and matches each returned `OutpostArn`
+locally. An empty result is therefore inconclusive. R11 reports the Outpost
+lifecycle returned by `get-outpost`, but AWS exposes no direct service-link health field through
+these Outposts/EC2 read APIs; `ACTIVE` must not be treated as proof that the service link is healthy.
+R12 only describes existing host-level spread placement groups and never creates one.
+
 ## What can be simulated
 
 A commercial-region VPC can exercise the platform-none manifests, fixed private addresses, HAProxy
