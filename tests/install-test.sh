@@ -248,6 +248,22 @@ echo "log dir: $log_dir"
 echo "infra ID: $infrastructure_id, region: $aws_region, partition: $aws_partition, cluster: $dom, publish: $ocp_cluster_publish"
 echo "stages: ${stages[*]}"
 
+# The playbooks target the helper_node (preflight, ignition, targets) and httpd_server (ignition) groups. A
+# play whose pattern matches no host exits 0 without doing anything, so a missing group shows up only later
+# as a missing CloudFormation parameter file. Check the inventory up front: fatal for a live run.
+missing_groups=()
+for g in helper_node httpd_server; do
+  n=$(ansible-inventory -i "$inventory" --list 2>/dev/null | jq --arg g "$g" '.[$g].hosts // [] | length' 2>/dev/null)
+  [ "${n:-0}" -gt 0 ] || missing_groups+=("$g")
+done
+if [ "${#missing_groups[@]}" -gt 0 ]; then
+  if $yes && ! $teardown_only; then
+    echo "FAIL inventory $inventory has no hosts in: ${missing_groups[*]} (the playbooks run there; e.g. localhost ansible_connection=local)" >&2
+    exit 2
+  fi
+  echo "WARN inventory $inventory has no hosts in: ${missing_groups[*]} (a live run would stop here)"
+fi
+
 # ---------------------------------------------------------------- ISO region inputs (C5)
 # In the ISO partitions every AWS endpoint is signed by a private region CA (README "ISO region
 # notes"): region_ca becomes 04's RegionCertificateAuthority and part of additionalTrustBundle, and

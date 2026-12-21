@@ -36,7 +36,7 @@ tmp=$(mktemp -d /tmp/install-test-none.XXXXXX)
 if [ -n "${INSTALL_NONE_KEEP:-}" ]; then trap 'echo "scratch dir kept: $tmp"' EXIT
 else trap 'rm -rf -- "$tmp"' EXIT; fi
 mkdir -p "$tmp/bin" "$tmp/params" "$tmp/mirror"
-printf '[all]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
+printf '[helper_node]\nlocalhost ansible_connection=local\n[httpd_server]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
 
 write_vars() { # write_vars <case> <Internal|External> <none|eip> [platform]
   local name=$1 publish=$2 address_mode=$3 platform=${4:-none}
@@ -452,6 +452,22 @@ else
   echo "FAIL failed public purge removed the DNS state file"
   fails=$((fails + 1))
 fi
+
+echo "== inventory without helper_node/httpd_server groups"
+printf '[local]\nlocalhost ansible_connection=local\n' > "$tmp/inventory-nogroups"
+NONE_CALLS=$tmp/calls-nogroups timeout 60 bash "$script" --vars "$tmp/vars-dry-internal.yml" \
+  --inventory "$tmp/inventory-nogroups" --log-dir "$tmp/log-nogroups" --yes > "$tmp/out-nogroups" 2>&1
+check "live run with no helper_node/httpd_server hosts exits 2" 2 "$?"
+have "the inventory failure names both groups" "$tmp/out-nogroups" "no hosts in: helper_node httpd_server"
+if [ -s "$tmp/calls-nogroups" ]; then
+  echo "FAIL the inventory failure happened after external calls"; fails=$((fails + 1))
+else
+  echo "PASS the inventory failure happens before any external call"
+fi
+timeout 60 bash "$script" --vars "$tmp/vars-dry-internal.yml" --inventory "$tmp/inventory-nogroups" \
+  --log-dir "$tmp/log-nogroups-dry" --stop-after vpc > "$tmp/out-nogroups-dry" 2>&1
+check "dry run with no helper_node/httpd_server hosts still exits 0" 0 "$?"
+have "the dry run warns about the inventory" "$tmp/out-nogroups-dry" "WARN inventory"
 
 echo
 echo "failures: $fails"
