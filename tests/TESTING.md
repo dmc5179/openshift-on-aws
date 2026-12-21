@@ -194,6 +194,55 @@ action logging, reduced S2 egress and spoof checks. CloudTrail confirmed the run
 (through CloudFormation) the stack's resources; three PVC volumes of the other cluster that disappeared meanwhile were
 deleted by that cluster's EBS CSI driver.
 
+## T14 service-link outage run book
+
+T14 uses `tests/outage-sim.sh` against a running T13 External/EIP, platform-none cluster. Run the
+script on the helper whose single `/32` is passed as `--onprem-cidr`; that address stands in for
+the on-premises network which remains reachable over the Outposts local gateway/DVR path. The cut
+changes only the public and private cluster-subnet NACL associations. It records the exact original
+association and NACL IDs under `--state-dir`; it does not change routes, security groups, or
+instances. Every mode is a dry run unless `--yes` is present.
+
+Use this order, retaining the same state directory and `/32` throughout:
+
+1. Complete T13 with `tests/install-test.sh ... --yes --keep`. Keep its vars file, inventory, and
+   `<mirror_base>/<ocp_cluster_name>/auth/kubeconfig`.
+2. Export `KUBECONFIG=<mirror_base>/<ocp_cluster_name>/auth/kubeconfig`, then inspect exact IDs with
+   `tests/outage-sim.sh --infra-id <infra> --region us-east-2 --onprem-cidr <helper-ip>/32
+   --state-dir <run-dir>/outage plan --yes`.
+3. Run the same command with `cut --yes`. Save `created.txt`, `state.json`, and the terminal log.
+4. At approximately +5 minutes, run it with `observe --yes` and keep the generated
+   `observe-<timestamp>.md`.
+5. At approximately +30 minutes, run `observe --yes` again. A worker reboot is an optional manual
+   experiment; the report prints its exact `oc debug node/<worker> -- chroot /host systemctl reboot`
+   command but never runs it.
+6. Run `restore --yes`. It reinstates each original NACL by the recorded association, verifies all
+   subnets, and deletes only the one NACL ID in `created.txt`.
+7. Run `observe --yes` once more after recovery, then tear down T13 with
+   `tests/install-test.sh ... --teardown-only --yes`.
+
+This commercial-region simulation is deliberately narrower than a real rack outage. Amazon-provided
+VPC DNS at the VPC `+2` address cannot be blocked by a network ACL here, so the node `api-int` lookup
+can continue to pass. On a disconnected single-rack Outpost, that regional resolver dependency fails.
+The simulation also keeps the helper `/32` reachable through an ordinary VPC route rather than a
+real local gateway/DVR path.
+
+Fill in one row per observation; retain command output in the Markdown report rather than reducing a
+mixed result to pass/fail.
+
+| Check | Expected while cut | +5 min | +30 min | After restore |
+|---|---|---|---|---|
+| `oc get co` | Existing operators continue from local control-plane state; record any progression/degradation | | | All Available; none Degraded/Progressing |
+| `oc get nodes` | Nodes remain Ready | | | Nodes Ready |
+| API `/readyz`, LB EIP 0 | Reachable from helper `/32` | | | Reachable |
+| API `/readyz`, LB EIP 1 | Reachable from helper `/32` | | | Reachable |
+| Console route through ingress | Reachable from helper | | | Reachable |
+| Pod from release `pod` image, `IfNotPresent` | Starts without an external pull | | | Starts |
+| Pod requiring `quay.io` pull, `Always` | Fails to pull | | | Pulls and starts |
+| `api-int` from a node | Simulation: resolves because VPC `+2` DNS bypasses NACLs; real single-rack outage: fails | | | Resolves |
+| `chronyc sources` on a node | Amazon Time Sync `169.254.169.123` remains available (link-local) | | | Available |
+| Optional worker reboot | Not run unless explicitly chosen; if run, record recovery behavior | | | n/a |
+
 ## Live runs in a shared account
 
 Test accounts are often shared: on 2026-12-14 the us-east-2 account also held another team's OpenShift cluster

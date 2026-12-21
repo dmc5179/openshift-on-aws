@@ -78,6 +78,8 @@ echo "== install-test.sh platform-none HAProxy flow (offline, stubbed aws/ansibl
 "$here/install-test-none-offline.sh" || rc=1
 echo "== Outposts rack read-only checks (offline, stubbed aws)"
 "$here/outposts-readonly-check-offline.sh" || rc=1
+echo "== platform-none service-link outage simulation (offline, stubbed aws/oc/curl)"
+"$here/outage-sim-offline.sh" || rc=1
 
 # cfn-lint accepts any intrinsic in Rules, but CloudFormation rejects all but these at create time
 # ("Following functions are not supported in the Rules block"; T13 attempt 3, 01_vpc.yaml).
