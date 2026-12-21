@@ -294,6 +294,20 @@ run_stub() { # run_stub <case> <publish> <mode> [zone-mode]
     "api-int.$name.example.com" 10.0.0.10 10.0.0.11
   assert_upsert "$name: private apps A record" "$tmp/calls-$name" ZPRIVATE \
     "*.apps.$name.example.com" 10.0.0.10 10.0.0.11
+  # T13 attempt 6: the operators need *.apps before install-complete. The record is written in the
+  # dns stage, so its first UPSERT comes before the bootstrap wait and the install-complete wait.
+  local apps_line boot_line done_line
+  apps_line=$(grep -nF '"Action":"UPSERT"' "$tmp/calls-$name" | grep -F "\"Name\":\"*.apps.$name.example.com\"" \
+    | head -1 | cut -d: -f1)
+  boot_line=$(grep -nF 'wait-for bootstrap-complete' "$tmp/calls-$name" | head -1 | cut -d: -f1)
+  done_line=$(grep -nF 'wait-for install-complete' "$tmp/calls-$name" | head -1 | cut -d: -f1)
+  if [ -n "$apps_line" ] && [ -n "$boot_line" ] && [ -n "$done_line" ] && \
+     [ "$apps_line" -lt "$boot_line" ] && [ "$apps_line" -lt "$done_line" ]; then
+    echo "PASS $name: *.apps written before the bootstrap and install-complete waits"
+  else
+    echo "FAIL $name: *.apps UPSERT line '${apps_line:-none}' not before waits (${boot_line:-none}, ${done_line:-none})"
+    fails=$((fails + 1))
+  fi
   assert_delete "$name: private api purge" "$tmp/calls-$name" ZPRIVATE "api.$name.example.com."
   assert_delete "$name: private api-int purge" "$tmp/calls-$name" ZPRIVATE "api-int.$name.example.com."
   assert_delete "$name: private apps purge" "$tmp/calls-$name" ZPRIVATE "*.apps.$name.example.com."
