@@ -684,6 +684,31 @@ stage_infra_security() {
   cfn_create "$infrastructure_id-security" 03_cluster_security.yaml
 }
 
+none_apps_records() { # platform none: *.apps to both HAProxy hosts (private, and public in eip mode)
+  # The console, authentication and ingress operators need *.apps before install-complete (T13
+  # attempt 6 timed out waiting with no *.apps record). The HAProxy IPs are known once the lb stack
+  # exists, so stage_dns writes these with api/api-int; stage_install calls this again before the
+  # wait so --from install restores them (UPSERT of a record already in dns_state_file).
+  local lb0_private lb1_private lb0_public lb1_public
+  lb0_private=$(out "$cf_stack_lb" Lb0PrivateIp)
+  lb1_private=$(out "$cf_stack_lb" Lb1PrivateIp)
+  # platform none uses HostNetwork ingress and its operator does not manage Route 53.
+  a_record "$priv_zone" "*.apps.$dom" "$lb0_private" "$lb1_private" \
+    "$([ -n "$aws_private_zone_id" ] && echo yes || echo no)" || return 1
+  [ "$publish" = external ] || return 0
+  lb0_public=$(out "$cf_stack_lb" Lb0PublicIp)
+  lb1_public=$(out "$cf_stack_lb" Lb1PublicIp)
+  if [ "$lb_external_address_mode" = eip ] && usable_ip_pair "$lb0_public" "$lb1_public"; then
+    if [ -n "$pub_zone" ]; then
+      a_record "$pub_zone" "*.apps.$dom" "$lb0_public" "$lb1_public" yes || return 1
+    else
+      manual_a_record "*.apps.$dom" "no public hosted zone found" "$lb0_public" "$lb1_public"
+    fi
+  else
+    manual_a_record "*.apps.$dom" "the HAProxy stack has no public IP pair"
+  fi
+}
+
 stage_dns() {
   local int_dns int_zid ext_dns ext_zid lb0_private lb1_private lb0_public lb1_public
   # Private zone: use aws_private_zone_id when given, else create one in the VPC, tagged the way
@@ -725,6 +750,9 @@ stage_dns() {
     alias_record "$priv_zone" "api-int.$dom" "$int_zid" "$int_dns" || return 1
     alias_record "$priv_zone" "api.$dom" "$int_zid" "$int_dns" || return 1
   fi
+  if [ "$ocp_platform" = none ] && [ "$publish" != external ]; then
+    none_apps_records || return 1
+  fi
   # External: api in the public zone (aws_public_zone_id, or the zone serving ocp_base_domain)
   # to the external NLB.
   if [ "$publish" = external ]; then
@@ -742,6 +770,7 @@ stage_dns() {
       else
         manual_a_record "api.$dom" "the HAProxy stack has no public IP pair"
       fi
+      none_apps_records || return 1
       return 0
     fi
     find_zones true || return 1
@@ -819,7 +848,9 @@ stage_bootstrap() {
 }
 
 stage_install() {
-  if [ "$ocp_platform" = none ]; then find_zones true false || return 1
+  if [ "$ocp_platform" = none ]; then
+    find_zones true false || return 1
+    none_apps_records || return 1
   else find_zones true || return 1; fi
   # Approve pending CSRs every 30 s in the background until install-complete; killed below and in
   # the cleanup trap. Its output goes to csrs.log through the same redaction.
@@ -849,29 +880,8 @@ stage_install() {
   # install-complete. Only the zones this script owns (aws_private_zone_id / aws_public_zone_id name
   # the caller's zones, where the ingress operator manages *.apps itself), and even there the
   # operator may have written the record already (a 2026-12-09 run): apps_record looks before writing.
-  local router_dns router_zid lb0_private lb1_private lb0_public lb1_public
-  if [ "$ocp_platform" = none ]; then
-    lb0_private=$(out "$cf_stack_lb" Lb0PrivateIp)
-    lb1_private=$(out "$cf_stack_lb" Lb1PrivateIp)
-    # platform none uses HostNetwork ingress and its operator does not manage Route 53. The
-    # operator-managed-record guard in apps_record remains unchanged for the platform-aws path.
-    a_record "$priv_zone" "*.apps.$dom" "$lb0_private" "$lb1_private" \
-      "$([ -n "$aws_private_zone_id" ] && echo yes || echo no)" || return 1
-    if [ "$publish" = external ]; then
-      lb0_public=$(out "$cf_stack_lb" Lb0PublicIp)
-      lb1_public=$(out "$cf_stack_lb" Lb1PublicIp)
-      if [ "$lb_external_address_mode" = eip ] && usable_ip_pair "$lb0_public" "$lb1_public"; then
-        if [ -n "$pub_zone" ]; then
-          a_record "$pub_zone" "*.apps.$dom" "$lb0_public" "$lb1_public" yes || return 1
-        else
-          manual_a_record "*.apps.$dom" "no public hosted zone found" "$lb0_public" "$lb1_public"
-        fi
-      else
-        manual_a_record "*.apps.$dom" "the HAProxy stack has no public IP pair"
-      fi
-    fi
-    return 0
-  fi
+  local router_dns router_zid
+  [ "$ocp_platform" = none ] && return 0 # *.apps was written by stage_dns and before the wait
   if $yes; then
     router_dns=$(oc -n openshift-ingress get svc router-default \
       -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
