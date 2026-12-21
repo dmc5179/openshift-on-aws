@@ -77,6 +77,17 @@ echo "== platform-none HAProxy configuration (offline)"
 echo "== install-test.sh platform-none HAProxy flow (offline, stubbed aws/ansible/oc)"
 "$here/install-test-none-offline.sh" || rc=1
 
+# cfn-lint accepts any intrinsic in Rules, but CloudFormation rejects all but these at create time
+# ("Following functions are not supported in the Rules block"; T13 attempt 3, 01_vpc.yaml).
+echo "== Rules blocks use only the functions CloudFormation allows there"
+rules_ok='^(!!map|!!seq|!!str|!!bool|!!int|!!null|!And|!Contains|!EachMemberEquals|!EachMemberIn|!Equals|!Not|!Or|!RefAll|!ValueOf|!ValueOfAll|!Ref)$'
+for f in "$c2s"/*.yaml; do
+  bad=$( { yq '.Rules // {} | .. | tag' "$f"; yq '.Rules // {} | .. | select(tag == "!!map") | keys | .[]' "$f" \
+    | sed -n 's/^\(Fn::[A-Za-z]*\)$/\1/p' | sed 's/^Fn::/!/'; } | sort -u | grep -Ev "$rules_ok" || true)
+  if [ -n "$bad" ]; then echo "FAIL $(basename "$f") Rules use: $(echo "$bad" | tr '\n' ' ')"; rc=1
+  else echo "ok   $(basename "$f")"; fi
+done
+
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 # Scanned: the c2s templates plus the playbooks the CloudFormation path uses. A literal arn:aws: or
 # partition suffix there would hard-code one partition. The filters are functions so
