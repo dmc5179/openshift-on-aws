@@ -144,6 +144,16 @@ Parameters:
     Default: "yes"
     Type: String
 
+  PlacementSpreadLevel:
+    AllowedValues:
+    - "host"
+    - "rack"
+    Description: >-
+      Spread level of that placement group: "host" on an Outposts rack (EC2 accepts host-level spread only on
+      Outposts), "rack" in a Region. The playbooks choose host when aws_outpost_arn is set.
+    Default: "host"
+    Type: String
+
 Rules:
   RejectWorldOpenCidrs:
     Assertions:
@@ -184,6 +194,7 @@ Metadata:
       - LbRootVolumeType
       - MetadataHttpTokens
       - CreatePlacementGroup
+      - PlacementSpreadLevel
     - Label:
         default: "Network Configuration"
       Parameters:
@@ -224,7 +235,7 @@ Resources:
     Condition: UsePlacementGroup
     Type: AWS::EC2::PlacementGroup
     Properties:
-      SpreadLevel: host
+      SpreadLevel: !Ref PlacementSpreadLevel
       Strategy: spread
       Tags:
       - Key: Name

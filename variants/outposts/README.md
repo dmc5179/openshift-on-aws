@@ -102,7 +102,8 @@ Start with [`vars.yml.example`](vars.yml.example). The Outposts and local-gatewa
 `aws_local_gateway_route_table_id`, and up to three entries in `aws_onprem_cidrs`. The load-balancer
 inputs are `lb_ami_id`, `lb_instance_type`, `lb_key_name`, two `lb_subnet_ids`, two
 `lb_private_ips`, `lb_external_address_mode`, `external_ingress_allowed_cidr`,
-`internal_client_cidr`, `ssh_allowed_cidr`, and `lb_create_placement_group`. `ssh_allowed_cidr`
+`internal_client_cidr`, `ssh_allowed_cidr`, `lb_create_placement_group`, and `lb_placement_spread_level`
+(`host` when `aws_outpost_arn` is set, else `rack`: EC2 accepts host-level spread only on Outposts). `ssh_allowed_cidr`
 defaults to `vpc_cidr`; set it to the narrower Ansible helper or admin network when possible. The
 template and preflight reject `0.0.0.0/0` for the VPC, SSH, and internal-client CIDRs.
 

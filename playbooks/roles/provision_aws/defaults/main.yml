@@ -78,6 +78,8 @@ lb_subnet_ids: []
 lb_private_ips: []
 lb_external_address_mode: none
 lb_create_placement_group: true
+# host-level spread is accepted only on Outposts; a regional simulation needs rack (T13 attempt 4).
+lb_placement_spread_level: "{{ 'host' if aws_outpost_arn | length > 0 else 'rack' }}"
 bootstrap_private_ip: ''
 master_private_ips: []
 worker_private_ips: []
