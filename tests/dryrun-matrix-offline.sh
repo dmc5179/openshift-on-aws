@@ -82,7 +82,7 @@ done
 export PATH="$bin:$PATH"
 
 # ---------------------------------------------------------------- inputs
-printf '[all]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
+printf '[helper_node]\nlocalhost ansible_connection=local\n[httpd_server]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
 
 base_vars() { # base_vars <infra-id> <publish> >> a vars file: everything every case needs
   cat <<EOF

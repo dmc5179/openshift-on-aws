@@ -138,7 +138,7 @@ mirror_base: $tmp/mirror
 aws_private_zone_id: /hostedzone/ZKIT01PRIV0
 openshift_install: $bin/openshift-install
 EOF
-printf '[all]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
+printf '[helper_node]\nlocalhost ansible_connection=local\n[httpd_server]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
 printf '{"placeholder": true}\n' > "$tmp/params/kit01-worker-0.json"
 cp "$tmp/params/kit01-worker-0.json" "$tmp/params/kit01-worker-1.json"
 

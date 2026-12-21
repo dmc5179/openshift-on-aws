@@ -72,7 +72,7 @@ exit 0
 EOF
 chmod +x "$bin/aws" "$bin/oc" "$bin/openshift-install" "$bin/ansible-playbook"
 export PATH="$bin:$PATH"
-printf '[all]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
+printf '[helper_node]\nlocalhost ansible_connection=local\n[httpd_server]\nlocalhost ansible_connection=local\n' > "$tmp/inventory"
 
 write_vars() { # write_vars <file> <publish> <mirror-base> <ssh-key>
   cat > "$1" <<EOF
